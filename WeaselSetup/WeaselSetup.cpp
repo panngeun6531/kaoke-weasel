@@ -41,7 +41,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
 
   return nRet;
 }
-int install(bool hant, bool silent, bool old_ime_support);
+int install(bool silent);
 int uninstall(bool silent);
 bool has_installed();
 
@@ -55,9 +55,7 @@ static std::wstring install_dir() {
 }
 
 static int CustomInstall(bool installing) {
-  bool hant = false;
   bool silent = false;
-  bool old_ime_support = false;
   std::wstring user_dir;
 
   const WCHAR KEY[] = WEASEL_REG_KEY;
@@ -67,16 +65,13 @@ static int CustomInstall(bool installing) {
     WCHAR value[MAX_PATH];
     DWORD len = sizeof(value);
     DWORD type = 0;
-    DWORD data = 0;
     ret =
         RegQueryValueEx(hKey, L"RimeUserDir", NULL, &type, (LPBYTE)value, &len);
     if (ret == ERROR_SUCCESS && type == REG_SZ) {
       user_dir = value;
-    }
-    len = sizeof(data);
-    ret = RegQueryValueEx(hKey, L"Hant", NULL, &type, (LPBYTE)&data, &len);
-    if (ret == ERROR_SUCCESS && type == REG_DWORD) {
-      hant = (data != 0);
+      // The options were chosen before (this function always writes
+      // RimeUserDir; upstream used its "Hant" value as this marker):
+      // reinstall with them, without the dialog.
       if (installing)
         silent = true;
     }
@@ -86,20 +81,17 @@ static int CustomInstall(bool installing) {
   if (!silent) {
     InstallOptionsDialog dlg;
     dlg.installed = _has_installed;
-    dlg.hant = hant;
     dlg.user_dir = user_dir;
     if (IDOK != dlg.DoModal()) {
       if (!installing)
         return 1;  // aborted by user
     } else {
-      hant = dlg.hant;
       user_dir = dlg.user_dir;
-      old_ime_support = dlg.old_ime_support;
       _has_installed = dlg.installed;
     }
   }
   if (!_has_installed)
-    if (0 != install(hant, silent, old_ime_support))
+    if (0 != install(silent))
       return 1;
 
   if (user_dir.empty()) {
@@ -112,13 +104,6 @@ static int CustomInstall(bool installing) {
                        REG_SZ, false);
   if (FAILED(HRESULT_FROM_WIN32(ret))) {
     MSG_BY_IDS(IDS_STR_ERR_WRITE_USER_DIR, IDS_STR_INSTALL_FAILED,
-               MB_ICONERROR | MB_OK);
-    return 1;
-  }
-  ret = SetRegKeyValue(HKEY_CURRENT_USER, KEY, L"Hant", (hant ? 1 : 0),
-                       REG_DWORD, false);
-  if (FAILED(HRESULT_FROM_WIN32(ret))) {
-    MSG_BY_IDS(IDS_STR_ERR_WRITE_HANT, IDS_STR_INSTALL_FAILED,
                MB_ICONERROR | MB_OK);
     return 1;
   }
@@ -150,7 +135,6 @@ LPCTSTR GetParamByPrefix(LPCTSTR lpCmdLine, LPCTSTR prefix) {
 
 static int Run(LPTSTR lpCmdLine) {
   constexpr bool silent = true;
-  constexpr bool old_ime_support = false;
   // parameter /? or /help to show commandline args
   if (!wcscmp(L"/?", lpCmdLine) || !wcscmp(L"/help", lpCmdLine)) {
     WCHAR msg[1024] = {0};
@@ -164,8 +148,7 @@ static int Run(LPTSTR lpCmdLine) {
           L"/? or /help    - Show this help message\n"
           L"/u             - Uninstall Kaoke Typing\n"
           L"/i             - Install Kaoke Typing\n"
-          L"/s             - Install Kaoke Typing (Simplified Chinese)\n"
-          L"/t             - Install Kaoke Typing (Traditional Chinese)\n"
+          L"/s             - Install Kaoke Typing silently\n"
           L"/ls            - Set Kaoke Typing language to Simplified Chinese\n"
           L"/lt            - Set Kaoke Typing language to Traditional Chinese\n"
           L"/le            - Set Kaoke Typing language to English\n"
@@ -234,12 +217,9 @@ static int Run(LPTSTR lpCmdLine) {
     return RestartAsAdmin(lpCmdLine);
   }
 
-  bool hans = !wcscmp(L"/s", lpCmdLine);
-  if (hans)
-    return install(false, silent, old_ime_support);
-  bool hant = !wcscmp(L"/t", lpCmdLine);
-  if (hant)
-    return install(true, silent, old_ime_support);
+  // Silent install: always the single Lao (0x0454) TSF profile.
+  if (!wcscmp(L"/s", lpCmdLine))
+    return install(silent);
   bool installing = !wcscmp(L"/i", lpCmdLine);
   return CustomInstall(installing);
 }

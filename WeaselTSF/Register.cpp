@@ -10,37 +10,6 @@ static const char c_szTipKeyPrefix[] = "Software\\Microsft\\CTF\\TIP\\";
 static const char c_szInProcSvr32[] = "InprocServer32";
 static const char c_szModelName[] = "ThreadingModel";
 
-HKL FindIME(LANGID langid) {
-  HKL hKL = NULL;
-  WCHAR key[9];
-  HKEY hKey;
-  LSTATUS ret =
-      RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-                    L"SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts", 0,
-                    KEY_READ, &hKey);
-  if (ret == ERROR_SUCCESS) {
-    for (DWORD id = (0xE0200000 | langid);
-         hKL == NULL && id <= (0xE0FF0000 | langid); id += 0x10000) {
-      StringCchPrintfW(key, _countof(key), L"%08X", id);
-      HKEY hSubKey;
-      ret = RegOpenKeyExW(hKey, key, 0, KEY_READ, &hSubKey);
-      if (ret == ERROR_SUCCESS) {
-        WCHAR data[32];
-        DWORD type;
-        DWORD size = sizeof data;
-        ret = RegQueryValueExW(hSubKey, L"Ime File", NULL, &type, (LPBYTE)data,
-                               &size);
-        if (ret == ERROR_SUCCESS && type == REG_SZ &&
-            _wcsicmp(data, L"kaoke.ime") == 0)
-          hKL = (HKL)id;
-      }
-      RegCloseKey(hSubKey);
-    }
-  }
-  RegCloseKey(hKey);
-  return hKL;
-}
-
 BOOL RegisterProfiles() {
 #define CHECK_HR(hr) \
   if (FAILED(hr))    \
@@ -49,18 +18,6 @@ BOOL RegisterProfiles() {
   CComPtr<ITfInputProcessorProfileMgr> pInputProcessorProfileMgr;
   CHECK_HR(pInputProcessorProfileMgr.CoCreateInstance(
       CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_ALL));
-  WCHAR szProfile[100];
-  std::wstring profile{};
-  DWORD dwSize = GetEnvironmentVariable(L"TEXTSERVICE_PROFILE", szProfile,
-                                        ARRAYSIZE(szProfile));
-  if (dwSize > 0) {
-    profile = szProfile;
-  }
-  BOOL hansEnable = (profile == L"hans");
-  BOOL hantEnable = (profile == L"hant");
-  // fallback hans enable
-  hansEnable = hansEnable || (!hantEnable && !hansEnable);
-
   const auto text_service_desc = get_weasel_ime_name();
   const WCHAR* text_service_desc_str = text_service_desc.c_str();
   ULONG text_service_desc_len = text_service_desc.size() * sizeof(wchar_t);
@@ -76,14 +33,8 @@ BOOL RegisterProfiles() {
         hkl, 0, enable, 0);
   };
 
-  const auto hkl_hans = FindIME(TEXTSERVICE_LANGID_HANS);
-  const auto hkl_hant = FindIME(TEXTSERVICE_LANGID_HANT);
-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_HANS, hkl_hans, hansEnable));
-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_HANT, hkl_hant, hantEnable));
-  // WeaselIME not support these languages, so HKL is NULL
-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_HONGKONG, NULL, false));
-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_MACAU, NULL, false));
-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_SINGAPORE, NULL, false));
+  // One Lao profile, TSF only: no legacy IMM32 .ime, so no substitute HKL.
+  CHECK_HR(register_profile(TEXTSERVICE_LANGID, NULL, TRUE));
 #undef CHECK_HR
 
   return TRUE;
@@ -98,11 +49,7 @@ void UnregisterProfiles() {
     pInputProcessorProfileMgr->UnregisterProfile(c_clsidTextService, id,
                                                  c_guidProfile, 0);
   };
-  unregister_profile(TEXTSERVICE_LANGID_HANS);
-  unregister_profile(TEXTSERVICE_LANGID_HANT);
-  unregister_profile(TEXTSERVICE_LANGID_HONGKONG);
-  unregister_profile(TEXTSERVICE_LANGID_MACAU);
-  unregister_profile(TEXTSERVICE_LANGID_SINGAPORE);
+  unregister_profile(TEXTSERVICE_LANGID);
 }
 
 const GUID SupportCategories0[] = {
