@@ -30,7 +30,9 @@ static const GUID c_guidProfile = {
   L"0454:{BCE10CA4-3B61-4005-93F9-B6C972C7C62E}{3B20938B-F624-47A1-B56B-" \
   L"490C9ADEAEB4}"
 #define ILOT_UNINSTALL 0x00000001
-typedef HRESULT(WINAPI* PTF_INSTALLLAYOUTORTIP)(LPCWSTR psz, DWORD dwFlags);
+// Documented as BOOL (the sample code on the same page uses HRESULT). The
+// result is not trusted either way: install() checks the profile afterwards.
+typedef BOOL(WINAPI* PTF_INSTALLLAYOUTORTIP)(LPCWSTR psz, DWORD dwFlags);
 
 #define WEASEL_WER_KEY                            \
   L"SOFTWARE\\Microsoft\\Windows\\Windows Error " \
@@ -291,6 +293,25 @@ void enable_profile(BOOL fEnable) {
   }
 }
 
+// Whether the Lao profile is enabled for the current user: 1 yes, 0 no,
+// -1 could not tell (COM/TSF call failed). COM is initialized by _tWinMain.
+static int lao_profile_enabled() {
+  ITfInputProcessorProfiles* pProfiles = NULL;
+  HRESULT hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, NULL,
+                                CLSCTX_INPROC_SERVER,
+                                IID_ITfInputProcessorProfiles,
+                                (LPVOID*)&pProfiles);
+  if (FAILED(hr) || !pProfiles)
+    return -1;
+  BOOL enabled = FALSE;
+  hr = pProfiles->IsEnabledLanguageProfile(
+      c_clsidTextService, TEXTSERVICE_LANGID, c_guidProfile, &enabled);
+  pProfiles->Release();
+  if (FAILED(hr))
+    return -1;
+  return enabled ? 1 : 0;
+}
+
 // 注册TSF输入法
 int register_text_service(const std::wstring& tsf_path,
                           bool register_ime,
@@ -387,7 +408,7 @@ int install(bool silent) {
   // https://learn.microsoft.com/zh-cn/windows/win32/tsf/installlayoutortip
   // example in ref page not right with "*PTF_ INSTALLLAYOUTORTIP"
   // space inside should be removed
-  HRESULT hrLayout = HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
+  BOOL layoutRet = FALSE;
   HMODULE hInputDLL = LoadLibrary(TEXT("input.dll"));
   if (hInputDLL) {
     PTF_INSTALLLAYOUTORTIP pfnInstallLayoutOrTip;
@@ -395,7 +416,7 @@ int install(bool silent) {
         (PTF_INSTALLLAYOUTORTIP)GetProcAddress(hInputDLL, "InstallLayoutOrTip");
     if (pfnInstallLayoutOrTip) {
       // Adds Lao to the user's language list if it is not there yet.
-      hrLayout = (*pfnInstallLayoutOrTip)(PSZTITLE, 0);
+      layoutRet = (*pfnInstallLayoutOrTip)(PSZTITLE, 0);
     }
     FreeLibrary(hInputDLL);
   }
@@ -415,11 +436,15 @@ int install(bool silent) {
   SetRegKeyValue(HKEY_LOCAL_MACHINE, WEASEL_WER_KEY, L"DumpCount", 10,
                  REG_DWORD, true);
 
-  if (FAILED(hrLayout)) {
-    WCHAR msg[100];
+  // Judge by the outcome, not by InstallLayoutOrTip's return value (BOOL vs
+  // HRESULT is ambiguous). Only a confirmed "profile not enabled" fails the
+  // install; if TSF cannot be asked (-1), carry on.
+  if (lao_profile_enabled() == 0) {
+    WCHAR msg[160];
     StringCchPrintfW(msg, _countof(msg),
-                     L"InstallLayoutOrTip failed (HRESULT 0x%08lX)",
-                     static_cast<unsigned long>(hrLayout));
+                     L"The Lao input profile is not enabled after "
+                     L"InstallLayoutOrTip (returned %ld).",
+                     static_cast<long>(layoutRet));
     MSG_NOT_SILENT_ID_CAP(silent, msg, IDS_STR_INSTALL_FAILED,
                           MB_ICONERROR | MB_OK);
     return 1;
