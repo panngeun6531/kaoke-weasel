@@ -227,18 +227,9 @@ inline LANGID get_language_id() {
     else if (lang == L"eng")
       return MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
   }
-  LANGID langId = GetUserDefaultUILanguage();
-  if (langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED) ||
-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SINGAPORE)) {
-    langId = MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
-  } else if (langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL) ||
-             langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_HONGKONG) ||
-             langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_MACAU)) {
-    langId = MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL);
-  } else {
-    langId = MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
-  }
-  return langId;
+  // Kaoke Typing: English unless the user chose a language (KaokeSetup.exe
+  // /ls, /lt, /le). Upstream followed the Windows display language.
+  return MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
 }
 
 #define wtou8(x) wstring_to_string(x, CP_UTF8)

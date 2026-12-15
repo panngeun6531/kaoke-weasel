@@ -18,6 +18,13 @@ int WeaselServerApp::Run() {
 
   // win_sparkle_set_appcast_url("http://localhost:8000/weasel/update/appcast.xml");
   win_sparkle_set_registry_path(WEASEL_REG_KEY_A "\\Updates");
+  // Automatic update checks are off until the user turns them on (no
+  // WinSparkle "check automatically?" prompt either). An existing choice, e.g.
+  // from KaokeSetup.exe /eu or /du, is kept.
+  if (RegGetValueW(HKEY_CURRENT_USER, WEASEL_REG_KEY L"\\Updates",
+                   L"CheckForUpdates", RRF_RT_ANY, NULL, NULL,
+                   NULL) != ERROR_SUCCESS)
+    win_sparkle_set_automatic_check_for_updates(0);
   if (GetThreadUILanguage() ==
       MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
     win_sparkle_set_lang("zh-TW");

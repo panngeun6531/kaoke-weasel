@@ -21,9 +21,9 @@ style:
   antialias_mode: default
   ascii_tip_follow_cursor: false
   color_scheme: aqua
-  font_face: Microsoft YaHei
-  label_font_face: Microsoft YaHei
-  comment_font_face: Microsoft YaHei
+  font_face: "Phetsarath OT, Leelawadee UI"
+  label_font_face: "Phetsarath OT, Leelawadee UI"
+  comment_font_face: "Phetsarath OT, Leelawadee UI"
   font_point: 14
   label_font_point: 14
   comment_font_point: 14
