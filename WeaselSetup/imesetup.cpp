@@ -354,6 +354,10 @@ int install(bool silent) {
   int retval = 0;
   retval += install_ime_file(ime_src_path, L".dll", silent,
                              &register_text_service);
+  // The TSF DLL is not (fully) registered: do not point the language list at
+  // it or record the install. install_ime_file reported the error.
+  if (retval)
+    return 1;
 
   // 写注册表
   WCHAR drive[_MAX_DRIVE];
@@ -383,6 +387,7 @@ int install(bool silent) {
   // https://learn.microsoft.com/zh-cn/windows/win32/tsf/installlayoutortip
   // example in ref page not right with "*PTF_ INSTALLLAYOUTORTIP"
   // space inside should be removed
+  HRESULT hrLayout = HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
   HMODULE hInputDLL = LoadLibrary(TEXT("input.dll"));
   if (hInputDLL) {
     PTF_INSTALLLAYOUTORTIP pfnInstallLayoutOrTip;
@@ -390,7 +395,7 @@ int install(bool silent) {
         (PTF_INSTALLLAYOUTORTIP)GetProcAddress(hInputDLL, "InstallLayoutOrTip");
     if (pfnInstallLayoutOrTip) {
       // Adds Lao to the user's language list if it is not there yet.
-      (*pfnInstallLayoutOrTip)(PSZTITLE, 0);
+      hrLayout = (*pfnInstallLayoutOrTip)(PSZTITLE, 0);
     }
     FreeLibrary(hInputDLL);
   }
@@ -410,8 +415,15 @@ int install(bool silent) {
   SetRegKeyValue(HKEY_LOCAL_MACHINE, WEASEL_WER_KEY, L"DumpCount", 10,
                  REG_DWORD, true);
 
-  if (retval)
+  if (FAILED(hrLayout)) {
+    WCHAR msg[100];
+    StringCchPrintfW(msg, _countof(msg),
+                     L"InstallLayoutOrTip failed (HRESULT 0x%08lX)",
+                     static_cast<unsigned long>(hrLayout));
+    MSG_NOT_SILENT_ID_CAP(silent, msg, IDS_STR_INSTALL_FAILED,
+                          MB_ICONERROR | MB_OK);
     return 1;
+  }
 
   MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_INSTALL_SUCCESS_INFO,
                         IDS_STR_INSTALL_SUCCESS_CAP,
