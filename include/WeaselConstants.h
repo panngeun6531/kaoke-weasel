@@ -2,6 +2,8 @@
 
 #define WEASEL_CODE_NAME "KaokeTyping"
 #define WEASEL_REG_KEY L"Software\\KaokeTyping"
+// narrow copy for char APIs (WinSparkle); keep equal to WEASEL_REG_KEY
+#define WEASEL_REG_KEY_A "Software\\KaokeTyping"
 #define RIME_REG_KEY L"Software\\KaokeTyping"
 // HKLM key as seen by 64-bit processes when written by the 32-bit setup
 #define WEASEL_REG_KEY_WOW64 L"Software\\WOW6432Node\\KaokeTyping"

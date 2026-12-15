@@ -654,6 +654,7 @@ int uninstall(bool silent) {
 
   // 清除注册信息
   RegDeleteKey(HKEY_LOCAL_MACHINE, WEASEL_REG_KEY);
+  // RIME_REG_KEY == WEASEL_REG_KEY in Kaoke: no-op, kept for upstream parity
   RegDeleteKey(HKEY_LOCAL_MACHINE, RIME_REG_KEY);
 
   // delete WER register,

@@ -17,7 +17,7 @@ int WeaselServerApp::Run() {
     return -1;
 
   // win_sparkle_set_appcast_url("http://localhost:8000/weasel/update/appcast.xml");
-  win_sparkle_set_registry_path("Software\\KaokeTyping\\Updates");
+  win_sparkle_set_registry_path(WEASEL_REG_KEY_A "\\Updates");
   if (GetThreadUILanguage() ==
       MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
     win_sparkle_set_lang("zh-TW");
