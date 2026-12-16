@@ -100,6 +100,19 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
     return 0;
   }
 
+  // Kaoke (L1): never serve elevated. An elevated app's start_service.bat
+  // (or "Run as administrator") started this server: start it again
+  // un-elevated through the desktop shell and exit, before /userdir, the
+  // restart of a running server, and any user-data work (RIME loads the
+  // user's YAML and Lua). Only if the whole desktop runs elevated does it
+  // serve here; with another account's shell or no shell it does not serve.
+  if (kaoke::RunUnelevated(lpstrCmdLine) != kaoke::Where::kRunHere) {
+    OutputDebugStringW(
+        L"KaokeServer: elevated; handed to the desktop shell or not "
+        L"serving.\n");
+    return 0;
+  }
+
   if (!wcscmp(L"/userdir", lpstrCmdLine)) {
     CreateDirectory(WeaselUserDataPath().c_str(), NULL);
     WeaselServerApp::explore(WeaselUserDataPath());

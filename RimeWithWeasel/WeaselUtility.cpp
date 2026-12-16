@@ -5,20 +5,16 @@
 
 fs::path WeaselUserDataPath() {
   WCHAR _path[MAX_PATH] = {0};
-  const WCHAR KEY[] = WEASEL_REG_KEY;
-  HKEY hKey;
-  LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
-  if (ret == ERROR_SUCCESS) {
-    DWORD len = sizeof(_path);
-    DWORD type = 0;
-    DWORD data = 0;
-    ret =
-        RegQueryValueEx(hKey, L"RimeUserDir", NULL, &type, (LPBYTE)_path, &len);
-    RegCloseKey(hKey);
-    if (ret == ERROR_SUCCESS && type == REG_SZ && _path[0]) {
-      return fs::path(_path);
-    }
+  // Kaoke (L1): RegGetValue with RRF_RT_REG_SZ always NUL-terminates (a
+  // value of exactly MAX_PATH characters without NUL fails instead of being
+  // read past the end, as RegQueryValueEx allowed).
+  DWORD len = sizeof(_path);
+  LSTATUS ret = RegGetValueW(HKEY_CURRENT_USER, WEASEL_REG_KEY, L"RimeUserDir",
+                             RRF_RT_REG_SZ, NULL, _path, &len);
+  if (ret == ERROR_SUCCESS && _path[0]) {
+    return fs::path(_path);
   }
+  _path[0] = L'\0';
   // default location
   ExpandEnvironmentStringsW(WEASEL_DEFAULT_USER_DIR, _path, _countof(_path));
   return fs::path(_path);

@@ -74,15 +74,16 @@ static int CustomInstall(bool installing) {
   std::wstring user_dir;
 
   const WCHAR KEY[] = WEASEL_REG_KEY;
-  HKEY hKey;
-  LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
-  if (ret == ERROR_SUCCESS) {
-    WCHAR value[MAX_PATH];
+  LSTATUS ret = ERROR_SUCCESS;
+  {
+    // Kaoke (L1): RegGetValue with RRF_RT_REG_SZ always NUL-terminates; a
+    // value of MAX_PATH characters without NUL fails instead of being read
+    // past the end of `value`.
+    WCHAR value[MAX_PATH] = {0};
     DWORD len = sizeof(value);
-    DWORD type = 0;
-    ret =
-        RegQueryValueEx(hKey, L"RimeUserDir", NULL, &type, (LPBYTE)value, &len);
-    if (ret == ERROR_SUCCESS && type == REG_SZ) {
+    ret = RegGetValueW(HKEY_CURRENT_USER, KEY, L"RimeUserDir", RRF_RT_REG_SZ,
+                       NULL, value, &len);
+    if (ret == ERROR_SUCCESS) {
       user_dir = value;
       // The options were chosen before (this function always writes
       // RimeUserDir; upstream used its "Hant" value as this marker):
@@ -90,7 +91,6 @@ static int CustomInstall(bool installing) {
       if (installing)
         silent = true;
     }
-    RegCloseKey(hKey);
   }
   bool _has_installed = has_installed();
   if (!silent) {

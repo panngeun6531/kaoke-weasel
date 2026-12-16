@@ -2,6 +2,7 @@
 //
 #include "stdafx.h"
 #include <WeaselUtility.h>
+#include <KaokeElevation.h>
 #include <fstream>
 #include "WeaselDeployer.h"
 #include "Configurator.h"
@@ -36,6 +37,29 @@ int APIENTRY _tWinMain(HINSTANCE hInstance,
 
   hRes = _Module.Init(NULL, hInstance);
   ATLASSERT(SUCCEEDED(hRes));
+
+  // Kaoke (L1): the deployer writes into the user's data folder (and its
+  // build folder), which Medium code of the same user controls: it could
+  // put a junction, a mount point or a hard link there and have an elevated
+  // deployer write wherever it points. Never do that elevated: an elevated
+  // start (the installer's or KaokeSetup's /deploy) starts this exe again
+  // with the same arguments, un-elevated, through the desktop shell, and
+  // exits. If that is not possible, it does nothing (exit code 1).
+  switch (kaoke::RunUnelevated(lpCmdLine)) {
+    case kaoke::Where::kRunHere:
+      break;
+    case kaoke::Where::kHandedOff:
+      _Module.Term();
+      ::CoUninitialize();
+      return 0;
+    default:
+      OutputDebugStringW(
+          L"KaokeDeployer: elevated and cannot start un-elevated; not "
+          L"touching the user folder.\n");
+      _Module.Term();
+      ::CoUninitialize();
+      return 1;
+  }
 
   CreateDirectory(WeaselUserDataPath().c_str(), NULL);
 
