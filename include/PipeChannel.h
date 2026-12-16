@@ -16,12 +16,16 @@ class PipeChannelBase {
   ~PipeChannelBase();
 
  protected:
-  /* To ensure connection before operation */
-  bool _Ensure();
-  /* Connect pipe as client */
-  HANDLE _Connect(const wchar_t* name);
-  /* To reconnect message pipe */
-  void _Reconnect();
+  /* Kaoke: every client call (Connect(), Transact()) gets one wait budget
+     of about this long for connecting, including the one reconnect after a
+     failed write, so an IPC call cannot freeze the app for 10-15 s. */
+  static constexpr ULONGLONG kWaitBudgetMs = 5000;
+  static ULONGLONG _Deadline() { return ::GetTickCount64() + kWaitBudgetMs; }
+  /* To ensure connection before operation; waits until `deadline` at most */
+  bool _Ensure(ULONGLONG deadline);
+  bool _Ensure() { return _Ensure(_Deadline()); }
+  /* Connect pipe as client; waits for a busy pipe until `deadline` at most */
+  HANDLE _Connect(const wchar_t* name, ULONGLONG deadline);
   /* Try to connect for one time */
   HANDLE _TryConnect();
   size_t _WritePipe(HANDLE p, size_t s, char* b);
@@ -103,9 +107,15 @@ class PipeChannel : public PipeChannelBase {
     return *this;
   }
 
+  /* Client: send `msg` (and the buffered body) and read the reply. Throws a
+     DWORD error code if there is no server or the pipe fails. */
   _TyRes Transact(Msg& msg) {
-    _Ensure();
-    _Send(hpipe, msg);
+    const ULONGLONG deadline = _Deadline();
+    if (!_Ensure(deadline)) {
+      ClearBufferStream();
+      throw static_cast<DWORD>(ERROR_PIPE_NOT_CONNECTED);
+    }
+    _SendRequest(msg, deadline);
     return _ReceiveResponse();
   }
 
@@ -133,18 +143,47 @@ class PipeChannel : public PipeChannelBase {
   }
 
  protected:
-  void _Send(HANDLE pipe, Msg& msg) {
+  /* Client: write a request to the server on `hpipe`. If the write fails
+     (e.g. KaokeServer restarted), reconnect once within the caller's wait
+     budget and retry on the *new* handle. Never retry on the old handle: it
+     is closed by then and its value may already belong to an unrelated
+     object in this process. Throws a DWORD if there is no new connection or
+     the retry fails too. */
+  void _SendRequest(Msg& msg, ULONGLONG deadline) {
     char* pbuff = buffer.get();
-    DWORD lwritten = 0;
-
     *reinterpret_cast<Msg*>(pbuff) = msg;
     size_t data_sz = has_body ? buff_size : _MsgSize;
 
     try {
+      _WritePipe(hpipe, data_sz, pbuff);
+    } catch (...) {
+      _FinalizePipe(hpipe);
+      if (!_Ensure(deadline)) {
+        ClearBufferStream();
+        throw static_cast<DWORD>(ERROR_PIPE_NOT_CONNECTED);
+      }
+      try {
+        _WritePipe(hpipe, data_sz, pbuff);
+      } catch (...) {
+        ClearBufferStream();
+        throw;
+      }
+    }
+    ClearBufferStream();
+  }
+
+  /* Server: write a response to one connected instance `pipe`. No
+     reconnect (a server never connects as a client); throws a DWORD if the
+     client has gone away, and the caller closes that instance. */
+  void _SendResponse(HANDLE pipe, Msg& msg) {
+    char* pbuff = buffer.get();
+    *reinterpret_cast<Msg*>(pbuff) = msg;
+    size_t data_sz = has_body ? buff_size : _MsgSize;
+    try {
       _WritePipe(pipe, data_sz, pbuff);
     } catch (...) {
-      _Reconnect();
-      _WritePipe(pipe, data_sz, pbuff);
+      ClearBufferStream();
+      throw;
     }
     ClearBufferStream();
   }

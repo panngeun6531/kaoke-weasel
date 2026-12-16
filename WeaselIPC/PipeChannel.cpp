@@ -44,10 +44,10 @@ PipeChannelBase::~PipeChannelBase() {
   _FinalizePipe(hpipe);
 }
 
-bool PipeChannelBase::_Ensure() {
+bool PipeChannelBase::_Ensure(ULONGLONG deadline) {
   try {
     if (_Invalid(hpipe)) {
-      hpipe = _Connect(pname.c_str());
+      hpipe = _Connect(pname.c_str(), deadline);
       return !_Invalid(hpipe);
     }
   } catch (...) {
@@ -57,15 +57,19 @@ bool PipeChannelBase::_Ensure() {
   return true;
 }
 
-HANDLE PipeChannelBase::_Connect(const wchar_t* name) {
+HANDLE PipeChannelBase::_Connect(const wchar_t* name, ULONGLONG deadline) {
   HANDLE pipe = INVALID_HANDLE_VALUE;
-  // Kaoke: wait for a free instance for about 5 s at most, not forever, so a
-  // pipe that stays busy (e.g. a name squatted while KaokeServer is not
-  // running) cannot hang the app that loaded the IME.
-  for (int tries = 0; _Invalid(pipe = _TryConnect()); ++tries) {
-    if (tries >= 10)
+  // Kaoke: wait for a free instance until `deadline` at most (one budget of
+  // about 5 s per IPC call, kWaitBudgetMs), not forever, so a pipe that stays
+  // busy (e.g. a name squatted while KaokeServer is not running) cannot hang
+  // the app that loaded the IME. No server at all fails at once
+  // (_TryConnect throws ERROR_FILE_NOT_FOUND).
+  while (_Invalid(pipe = _TryConnect())) {
+    const ULONGLONG now = ::GetTickCount64();
+    if (now >= deadline)
       _ThrowCode(static_cast<DWORD>(ERROR_PIPE_BUSY));
-    ::WaitNamedPipe(name, 500);
+    const ULONGLONG left = deadline - now;
+    ::WaitNamedPipe(name, static_cast<DWORD>(left < 500 ? left : 500));
   }
   DWORD mode = PIPE_READMODE_MESSAGE;
   if (!SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) {
@@ -74,11 +78,6 @@ HANDLE PipeChannelBase::_Connect(const wchar_t* name) {
     _ThrowCode(err);
   }
   return pipe;
-}
-
-void PipeChannelBase::_Reconnect() {
-  _FinalizePipe(hpipe);
-  _Ensure();
 }
 
 HANDLE PipeChannelBase::_TryConnect() {
