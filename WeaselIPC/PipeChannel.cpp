@@ -152,20 +152,32 @@ void PipeChannelBase::_ClosePipe(HANDLE& p) {
 }
 
 void PipeChannelBase::_Receive(HANDLE pipe, LPVOID msg, size_t rec_len) {
+  _ReceiveMessage(pipe, msg, rec_len, buffer.get(), buff_size);
+  has_body = false;
+}
+
+size_t PipeChannelBase::_ReceiveMessage(HANDLE pipe,
+                                        LPVOID msg,
+                                        size_t rec_len,
+                                        char* body,
+                                        size_t body_cap) {
   if (_NoHandle(pipe))
     _ThrowCode(static_cast<DWORD>(ERROR_INVALID_HANDLE));
-  DWORD lread;
-  BOOL success = ::ReadFile(pipe, msg, rec_len, &lread, NULL);
-  if (!success) {
-    _ThrowIfNot(ERROR_MORE_DATA);
-
-    memset(buffer.get(), 0, buff_size);
-    success = ::ReadFile(pipe, buffer.get(), buff_size, &lread, NULL);
-    if (!success) {
-      _ThrowLastError;
-    }
+  // Never leave data of an earlier message in `body`.
+  memset(body, 0, body_cap);
+  DWORD lread = 0;
+  if (::ReadFile(pipe, msg, static_cast<DWORD>(rec_len), &lread, NULL)) {
+    // The whole message was the header.
+    if (lread != rec_len)
+      _ThrowCode(static_cast<DWORD>(ERROR_INVALID_DATA));
+    return 0;
   }
-  has_body = false;
+  _ThrowIfNot(ERROR_MORE_DATA);
+  lread = 0;
+  // ERROR_MORE_DATA again (the rest is longer than `body`) is an error too.
+  if (!::ReadFile(pipe, body, static_cast<DWORD>(body_cap), &lread, NULL))
+    _ThrowLastError;
+  return lread;
 }
 
 HANDLE PipeChannelBase::_CreateServerPipe(bool first) {

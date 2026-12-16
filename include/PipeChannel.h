@@ -39,7 +39,19 @@ class PipeChannelBase {
   void _FinalizePipe(HANDLE& p);
   /* Client: close the client end (DisconnectNamedPipe is for servers). */
   void _ClosePipe(HANDLE& p);
+  /* Client: read one reply into `msg` and this channel's buffer. */
   void _Receive(HANDLE pipe, LPVOID msg, size_t rec_len);
+  /* Kaoke (M1): read one message from `pipe`: its first `rec_len` bytes into
+     `msg`, the rest (if any) into `body`, which is zeroed first and holds
+     `body_cap` bytes. Returns the number of body bytes read. Touches no
+     member, so each server connection reads into its own buffers. Throws a
+     DWORD on any pipe error, a short header or a message too long for
+     `body`. */
+  static size_t _ReceiveMessage(HANDLE pipe,
+                                LPVOID msg,
+                                size_t rec_len,
+                                char* body,
+                                size_t body_cap);
   /* Server: create one instance of the pipe (not yet connected). With
      `first`, FILE_FLAG_FIRST_PIPE_INSTANCE is used, so this fails with
      ERROR_ACCESS_DENIED if any process already holds the name. Returns
@@ -189,21 +201,10 @@ class PipeChannel : public PipeChannelBase {
     ClearBufferStream();
   }
 
-  /* Server: write a response to one connected instance `pipe`. No
-     reconnect (a server never connects as a client); throws a DWORD if the
-     client has gone away, and the caller closes that instance. */
-  void _SendResponse(HANDLE pipe, Msg& msg) {
-    char* pbuff = buffer.get();
-    *reinterpret_cast<Msg*>(pbuff) = msg;
-    size_t data_sz = has_body ? buff_size : _MsgSize;
-    try {
-      _WritePipe(pipe, data_sz, pbuff);
-    } catch (...) {
-      ClearBufferStream();
-      throw;
-    }
-    ClearBufferStream();
-  }
+  /* Kaoke (M1): the server no longer replies through this channel's shared
+     buffer: every connection builds and writes its reply in its own buffer
+     (PipeServer::_ProcessPipeThread in WeaselServerImpl.cpp). A server write
+     never reconnects (a server never connects as a client). */
 
   _TyRes _ReceiveResponse() {
     _TyRes result;

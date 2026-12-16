@@ -8,9 +8,12 @@
 namespace weasel {
 class PipeServer : public PipeChannel<DWORD, PipeMessage> {
  public:
-  using ServerRunner = std::function<void()>;
-  using Respond = std::function<void(Msg)>;
-  using ServerHandler = std::function<void(PipeMessage, Respond)>;
+  /* Handles one request of `conn` and returns the reply code; the reply
+     body goes into `conn`. */
+  using ServerHandler =
+      std::function<DWORD(PipeConnection& conn, PipeMessage const& msg)>;
+  /* Called once when a connection has gone away. */
+  using DisconnectHandler = std::function<void(PipeConnection& conn)>;
 
   PipeServer(std::wstring&& pn_cmd, SECURITY_ATTRIBUTES* s);
 
@@ -20,12 +23,22 @@ class PipeServer : public PipeChannel<DWORD, PipeMessage> {
      the name); the server must then not serve. Call once, before Listen. */
   bool CreateFirstInstance();
   /* Returns only if the server must stop (see _NextInstance). */
-  void Listen(ServerHandler const& handler);
-  /* Get a server runner */
-  ServerRunner GetServerRunner(ServerHandler const& handler);
+  void Listen(ServerHandler const& handler,
+              DisconnectHandler const& on_disconnect);
 
  private:
-  void _ProcessPipeThread(HANDLE pipe, ServerHandler const& handler);
+  /* Kaoke (M1): each connection reads its requests into, and writes its
+     replies from, its own buffers. Only `handler` runs under the server's
+     API lock; ReadFile and WriteFile do not, so a client that stops reading
+     cannot block the others. */
+  void _ProcessPipeThread(HANDLE pipe,
+                          ULONGLONG id,
+                          ServerHandler const& handler,
+                          DisconnectHandler const& on_disconnect);
+  /* Reply = the DWORD code, then (if the handler wrote one) the body padded
+     with zeros to the whole buffer, as the client expects. Returns the
+     number of bytes to write. */
+  size_t _BuildReply(char* reply, DWORD result, PipeConnection const& conn);
   /* Create the next (not first) instance into `listening`. False if the
      server must stop; true otherwise, with `listening` still invalid after a
      transient error. */
@@ -34,6 +47,8 @@ class PipeServer : public PipeChannel<DWORD, PipeMessage> {
 
   /* The instance waiting for the next client. */
   HANDLE listening = INVALID_HANDLE_VALUE;
+  /* The last connection id given out (only Listen's thread uses it). */
+  ULONGLONG last_connection = 0;
 };
 }  // namespace weasel
 
@@ -185,18 +200,18 @@ int ServerImpl::Stop() {
 static std::mutex g_api_mutex;
 
 int ServerImpl::Run() {
-  // This workaround causes a VC internal error:
-  // void PipeServer::Listen(ServerHandler handler);
-  //
-  // auto handler = boost::bind(&ServerImpl::HandlePipeMessage, this);
-  // auto listener = boost::bind(&PipeServer::Listen, channel.get(), handler);
-  //
-  auto listener = [this](PipeMessage msg, PipeServer::Respond resp) -> void {
+  // Kaoke (M1): only the handler runs under g_api_mutex. Each connection
+  // thread reads its request and writes its reply in its own buffers, so no
+  // client can see or overwrite another client's request or reply.
+  m_listener = [this](PipeConnection& conn, PipeMessage const& msg) -> DWORD {
     std::lock_guard guard(g_api_mutex);
-    HandlePipeMessage(msg, resp);
+    return HandlePipeMessage(conn, msg);
   };
-  pipeThread = std::make_unique<boost::thread>([this, &listener]() {
-    channel->Listen(listener);
+  m_on_disconnect = [this](PipeConnection& conn) {
+    std::lock_guard guard(g_api_mutex);
+  };
+  pipeThread = std::make_unique<boost::thread>([this]() {
+    channel->Listen(m_listener, m_on_disconnect);
     // Kaoke: Listen returns only when the pipe can no longer be served
     // safely; quit instead of running without (or with someone else's) pipe.
     Stop();
@@ -218,14 +233,13 @@ DWORD ServerImpl::OnEcho(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam) {
 DWORD ServerImpl::OnStartSession(WEASEL_IPC_COMMAND uMsg,
                                  DWORD wParam,
                                  DWORD lParam) {
-  if (!m_pRequestHandler)
+  if (!m_pRequestHandler || !m_conn || !m_conn->body)
     return 0;
-  return m_pRequestHandler->AddSession(
-      reinterpret_cast<LPWSTR>(channel->ReceiveBuffer()),
-      [this](std::wstring& msg) -> bool {
-        *channel << msg;
-        return true;
-      });
+  // The body of this connection's request (M1), not a shared buffer. It is
+  // zero padded and longer than the WEASEL_IPC_BUFFER_LENGTH characters that
+  // _ReadClientInfo reads at most.
+  return m_pRequestHandler->AddSession(const_cast<LPWSTR>(m_conn->body),
+                                       _ReplyWriter());
 }
 
 DWORD ServerImpl::OnEndSession(WEASEL_IPC_COMMAND uMsg,
@@ -242,11 +256,8 @@ DWORD ServerImpl::OnKeyEvent(WEASEL_IPC_COMMAND uMsg,
   if (!m_pRequestHandler /* || !m_pSharedMemory*/)
     return 0;
 
-  auto eat = [this](std::wstring& msg) -> bool {
-    *channel << msg;
-    return true;
-  };
-  return m_pRequestHandler->ProcessKeyEvent(KeyEvent(wParam), lParam, eat);
+  return m_pRequestHandler->ProcessKeyEvent(KeyEvent(wParam), lParam,
+                                           _ReplyWriter());
 }
 
 DWORD ServerImpl::OnShutdownServer(WEASEL_IPC_COMMAND uMsg,
@@ -360,11 +371,8 @@ DWORD ServerImpl::OnHighlightCandidateOnCurrentPage(WEASEL_IPC_COMMAND uMsg,
                                                     DWORD wParam,
                                                     DWORD lParam) {
   if (m_pRequestHandler) {
-    auto eat = [this](std::wstring& msg) -> bool {
-      *channel << msg;
-      return true;
-    };
-    m_pRequestHandler->HighlightCandidateOnCurrentPage(wParam, lParam, eat);
+    m_pRequestHandler->HighlightCandidateOnCurrentPage(wParam, lParam,
+                                                       _ReplyWriter());
   }
   return 0;
 }
@@ -373,11 +381,7 @@ DWORD ServerImpl::OnChangePage(WEASEL_IPC_COMMAND uMsg,
                                DWORD wParam,
                                DWORD lParam) {
   if (m_pRequestHandler) {
-    auto eat = [this](std::wstring& msg) -> bool {
-      *channel << msg;
-      return true;
-    };
-    m_pRequestHandler->ChangePage(wParam, lParam, eat);
+    m_pRequestHandler->ChangePage(wParam, lParam, _ReplyWriter());
   }
   return 0;
 }
@@ -398,9 +402,21 @@ DWORD ServerImpl::OnChangePage(WEASEL_IPC_COMMAND uMsg,
   __result = _result;                     \
   }
 
-template <typename _Resp>
-void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
-  DWORD result;
+RequestHandler::EatLine ServerImpl::_ReplyWriter() {
+  PipeConnection* conn = m_conn;
+  return [conn](std::wstring& msg) -> bool {
+    if (!conn)
+      return false;
+    conn->reply += msg;
+    conn->has_reply = true;
+    return true;
+  };
+}
+
+DWORD ServerImpl::HandlePipeMessage(PipeConnection& conn,
+                                    PipeMessage const& pipe_msg) {
+  DWORD result = 0;
+  m_conn = &conn;
 
   MAP_PIPE_MSG_HANDLE(pipe_msg.Msg, pipe_msg.wParam, pipe_msg.lParam)
   PIPE_MSG_HANDLE(WEASEL_IPC_ECHO, OnEcho)
@@ -423,7 +439,8 @@ void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
   PIPE_MSG_HANDLE(WEASEL_IPC_TRAY_COMMAND, OnCommand);
   END_MAP_PIPE_MSG_HANDLE(result);
 
-  resp(result);
+  m_conn = nullptr;
+  return result;
 }
 
 PipeServer::PipeServer(std::wstring&& pn_cmd, SECURITY_ATTRIBUTES* s)
@@ -503,7 +520,8 @@ bool PipeServer::_NextInstance() {
   return true;
 }
 
-void PipeServer::Listen(ServerHandler const& handler) {
+void PipeServer::Listen(ServerHandler const& handler,
+                        DisconnectHandler const& on_disconnect) {
   // Kaoke: `listening` starts as the instance from CreateFirstInstance().
   // When a client connects, the next instance is created *before* the
   // connected one is handed to its thread, so this server always holds an
@@ -538,25 +556,56 @@ void PipeServer::Listen(ServerHandler const& handler) {
       _FinalizePipe(pipe);
       return;
     }
-    boost::thread th(
-        [&handler, pipe, this] { _ProcessPipeThread(pipe, handler); });
+    const ULONGLONG id = ++last_connection;
+    boost::thread th([&handler, &on_disconnect, pipe, id, this] {
+      _ProcessPipeThread(pipe, id, handler, on_disconnect);
+    });
   }
 }
 
-PipeServer::ServerRunner PipeServer::GetServerRunner(
-    ServerHandler const& handler) {
-  return [&handler, this]() { Listen(handler); };
+size_t PipeServer::_BuildReply(char* reply,
+                               DWORD result,
+                               PipeConnection const& conn) {
+  *reinterpret_cast<DWORD*>(reply) = result;
+  if (!conn.has_reply)
+    return sizeof(DWORD);
+  char* body = reply + sizeof(DWORD);
+  const size_t cap = (buff_size - sizeof(DWORD)) / sizeof(wchar_t);
+  const size_t n = conn.reply.size() < cap ? conn.reply.size() : cap;
+  memset(body, 0, buff_size - sizeof(DWORD));
+  memcpy(body, conn.reply.data(), n * sizeof(wchar_t));
+  return buff_size;
 }
 
-void PipeServer::_ProcessPipeThread(HANDLE pipe, ServerHandler const& handler) {
+void PipeServer::_ProcessPipeThread(HANDLE pipe,
+                                    ULONGLONG id,
+                                    ServerHandler const& handler,
+                                    DisconnectHandler const& on_disconnect) {
+  PipeConnection conn;
+  conn.id = id;
   try {
+    // This connection's own buffers (M1).
+    std::unique_ptr<char[]> request = std::make_unique<char[]>(buff_size);
+    std::unique_ptr<char[]> reply = std::make_unique<char[]>(buff_size);
     for (;;) {
-      Res msg;
-      _Receive(pipe, &msg, sizeof(msg));
-      handler(msg, [this, pipe](Msg resp) { _SendResponse(pipe, resp); });
+      PipeMessage msg{};
+      _ReceiveMessage(pipe, &msg, sizeof(msg), request.get(), buff_size);
+      conn.body = reinterpret_cast<const wchar_t*>(request.get());
+      conn.body_chars = buff_size / sizeof(wchar_t);
+      conn.reply.clear();
+      conn.has_reply = false;
+      const DWORD result = handler(conn, msg);
+      conn.body = nullptr;
+      conn.body_chars = 0;
+      const size_t size = _BuildReply(reply.get(), result, conn);
+      _WritePipe(pipe, size, reply.get());
     }
   } catch (...) {
-    _FinalizePipe(pipe);
+  }
+  _FinalizePipe(pipe);
+  try {
+    on_disconnect(conn);
+  } catch (...) {
   }
 }
 

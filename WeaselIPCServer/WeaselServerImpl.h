@@ -11,6 +11,20 @@
 namespace weasel {
 class PipeServer;
 
+/* Kaoke (M1): one client connection of the pipe server. Owned by that
+   connection's thread, with its own request and reply buffers; the request
+   handler sees it only while it holds the server's API lock. */
+struct PipeConnection {
+  /* Unique for this server run, never 0. */
+  ULONGLONG id = 0;
+  /* The body of the request being handled (zero padded), `body_chars` long. */
+  const wchar_t* body = nullptr;
+  size_t body_chars = 0;
+  /* The reply body written by the handler (RequestHandler::EatLine). */
+  std::wstring reply;
+  bool has_reply = false;
+};
+
 typedef CWinTraits<WS_DISABLED, WS_EX_TRANSPARENT> ServerWinTraits;
 
 class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
@@ -88,8 +102,18 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
 
  private:
   void _Finailize();
-  template <typename _Resp>
-  void HandlePipeMessage(PipeMessage pipe_msg, _Resp resp);
+  /* Called with g_api_mutex held. Returns the reply code; the reply body
+     goes into `conn`. */
+  DWORD HandlePipeMessage(PipeConnection& conn, PipeMessage const& pipe_msg);
+  /* EatLine that appends to the reply of the request being handled. */
+  RequestHandler::EatLine _ReplyWriter();
+
+  /* The connection whose request is being handled (under g_api_mutex). */
+  PipeConnection* m_conn = nullptr;
+  /* Given to the pipe server's connection threads by reference, so they
+     live as long as this object (not only as long as Run()). */
+  std::function<DWORD(PipeConnection&, PipeMessage const&)> m_listener;
+  std::function<void(PipeConnection&)> m_on_disconnect;
 
   // Kaoke: `sa` is declared (so constructed) before `channel`, which keeps a
   // pointer to it, and destroyed after it.
