@@ -371,6 +371,9 @@ rem ---------------------------------------------------------------------------
 :error
 
 echo error building weasel...
+rem Kaoke: report the failure to the caller (CI) instead of exiting 0.
+cd /d %WEASEL_ROOT%
+exit /b 1
 
 :end
 cd %WEASEL_ROOT%
