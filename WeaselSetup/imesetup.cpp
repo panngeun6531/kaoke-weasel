@@ -394,13 +394,13 @@ int install(bool silent) {
   // user at the desktop (e.g. an admin elevating themselves). As SYSTEM
   // (/S deployment) or as another admin (over-the-shoulder UAC) it would
   // land in the wrong account's list: KaokeServer.exe, which runs as the
-  // user, adds it at its next start instead (I1).
+  // user, adds it at its next start instead (I1). Through the same
+  // once-per-installation marker as the server, so an upgrade (/s) does not
+  // add Kaoke back for a user who removed it.
   // https://learn.microsoft.com/windows/win32/tsf/installlayoutortip
-  int in_list = -1;  // -1: cannot tell / not this account's job
-  if (kaoke::ProcessAccount() == kaoke::Account::kDesktopUser) {
-    kaoke::InstallLayoutOrTip(0);
-    in_list = kaoke::LaoInLanguageList();
-  }
+  int in_list = -1;  // -1: cannot tell / already done / not this account's
+  if (kaoke::ProcessAccount() == kaoke::Account::kDesktopUser)
+    in_list = kaoke::RegisterLanguageListOnce();
 
   // https://learn.microsoft.com/zh-cn/windows/win32/wer/collecting-user-mode-dumps
   const std::wstring dmpPathW = WeaselLogPath().wstring();

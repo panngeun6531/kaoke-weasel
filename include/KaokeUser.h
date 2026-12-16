@@ -226,14 +226,18 @@ inline bool EnsureInstallId() {
   return ok;
 }
 
-// KaokeServer.exe, running as the user: add Kaoke Typing to this user's
+// Run as the user at the desktop (KaokeServer.exe, or KaokeSetup.exe when
+// the desktop user runs the installer): add Kaoke Typing to this account's
 // language list once per installation (InstallId). Once it is in the list
 // the HKCU marker records that, so if the user later removes Kaoke from the
 // list on purpose it is not added back, not even by an upgrade (which keeps
 // InstallId); only a new installation after an uninstall adds it again. If
-// the entry could not be added (confirmed absent), the next start tries
+// the entry could not be added (confirmed absent), the next call tries
 // again.
-inline void RegisterLanguageListOnce() {
+// Returns what LaoInLanguageList() says after the call (1 found, 0 confirmed
+// absent, -1 cannot tell), or -1 without doing anything if the marker says
+// this installation was already handled for this user.
+inline int RegisterLanguageListOnce() {
   std::wstring id = ReadInstallId();
   if (id.empty())
     id = L"none";  // dev or broken install: still only once
@@ -243,13 +247,15 @@ inline void RegisterLanguageListOnce() {
                      KAOKE_LANGUAGE_LIST_DONE_VALUE, RRF_RT_REG_SZ, NULL, done,
                      &bytes) == ERROR_SUCCESS &&
       id == done)
-    return;
+    return -1;
   InstallLayoutOrTip(0);
-  if (LaoInLanguageList() == 0)
-    return;
+  const int in_list = LaoInLanguageList();
+  if (in_list == 0)
+    return 0;
   ::RegSetKeyValueW(HKEY_CURRENT_USER, WEASEL_REG_KEY,
                     KAOKE_LANGUAGE_LIST_DONE_VALUE, REG_SZ, id.c_str(),
                     static_cast<DWORD>((id.size() + 1) * sizeof(WCHAR)));
+  return in_list;
 }
 
 }  // namespace kaoke
