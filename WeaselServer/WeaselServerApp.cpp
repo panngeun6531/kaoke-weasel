@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "WeaselServerApp.h"
+#include <KaokeUser.h>
 #include <filesystem>
 
 WeaselServerApp::WeaselServerApp()
@@ -15,6 +16,11 @@ WeaselServerApp::~WeaselServerApp() {}
 int WeaselServerApp::Run() {
   if (!m_server.Start())
     return -1;
+
+  // Per-user registration (I1): this process runs as the user, so add Kaoke
+  // Typing to this user's Windows language list here, once per installation
+  // (include/KaokeUser.h). The installer does only machine-wide work.
+  kaoke::RegisterLanguageListOnce();
 
   // win_sparkle_set_appcast_url("http://localhost:8000/weasel/update/appcast.xml");
   win_sparkle_set_registry_path(WEASEL_REG_KEY_A "\\Updates");

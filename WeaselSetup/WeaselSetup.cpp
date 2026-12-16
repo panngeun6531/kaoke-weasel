@@ -5,6 +5,7 @@
 
 #include "resource.h"
 #include "WeaselUtility.h"
+#include <KaokeUser.h>
 #include <thread>
 
 #include "InstallOptionsDlg.h"
@@ -44,6 +45,20 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
 int install(bool silent);
 int uninstall(bool silent);
 bool has_installed();
+
+// Starts `exe` (no arguments) un-elevated as the user at the desktop:
+// explorer.exe hands the file to the running shell, which starts it with the
+// shell's own token (the desktop user, medium integrity), also when this
+// process is elevated as another admin (over-the-shoulder UAC). (I2)
+static void start_as_desktop_user(const std::wstring& exe) {
+  WCHAR windir[MAX_PATH] = {0};
+  if (GetWindowsDirectoryW(windir, _countof(windir)) == 0)
+    return;
+  std::wstring explorer = std::wstring(windir) + L"\\explorer.exe";
+  std::wstring args = L"\"" + exe + L"\"";
+  ShellExecuteW(NULL, L"open", explorer.c_str(), args.c_str(), NULL,
+                SW_SHOWNORMAL);
+}
 
 static std::wstring install_dir() {
   WCHAR exe_path[MAX_PATH] = {0};
@@ -109,15 +124,21 @@ static int CustomInstall(bool installing) {
   }
   if (_has_installed) {
     std::wstring dir(install_dir());
-    std::thread th([dir]() {
-      ShellExecuteW(NULL, NULL, (dir + L"\\KaokeServer.exe").c_str(), L"/q",
-                    NULL, SW_SHOWNORMAL);
-      Sleep(500);
-      ShellExecuteW(NULL, NULL, (dir + L"\\KaokeServer.exe").c_str(), L"",
-                    NULL, SW_SHOWNORMAL);
-      Sleep(500);
-      ShellExecuteW(NULL, NULL, (dir + L"\\KaokeDeployer.exe").c_str(),
-                    L"/deploy", NULL, SW_SHOWNORMAL);
+    const kaoke::Account account = kaoke::ProcessAccount();
+    std::thread th([dir, account]() {
+      // Restart the user's server un-elevated, as the desktop user (I2): a
+      // new KaokeServer.exe asks the running one of the same user to quit
+      // before it starts serving (WeaselServer.cpp), so no separate /q.
+      // Nothing to start without a desktop user (SYSTEM, session 0).
+      if (account != kaoke::Account::kNoDesktopUser)
+        start_as_desktop_user(dir + L"\\KaokeServer.exe");
+      // Deploy only into this account's own user folder. Otherwise the
+      // restarted server's maintenance deploys the user's folder itself.
+      if (account == kaoke::Account::kDesktopUser) {
+        Sleep(1000);
+        ShellExecuteW(NULL, NULL, (dir + L"\\KaokeDeployer.exe").c_str(),
+                      L"/deploy", NULL, SW_SHOWNORMAL);
+      }
     });
     th.detach();
     MSG_BY_IDS(IDS_STR_MODIFY_SUCCESS_INFO, IDS_STR_MODIFY_SUCCESS_CAP,
@@ -163,6 +184,14 @@ static int Run(LPTSTR lpCmdLine) {
     }
     return 0;
   }
+  // For the installer: which account runs this (installer/kaoke.nsi). Exit
+  // code 0: the desktop user (elevated or not); 1: another account in the
+  // desktop user's session (over-the-shoulder UAC) or cannot tell; 2: no
+  // desktop user (SYSTEM, a service account, session 0). No elevation.
+  if (!wcscmp(L"/account", lpCmdLine)) {
+    return static_cast<int>(kaoke::ProcessAccount());
+  }
+
   bool uninstalling = !wcscmp(L"/u", lpCmdLine);
   if (uninstalling) {
     if (IsProcAdmin())

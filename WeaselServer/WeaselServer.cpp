@@ -9,6 +9,7 @@
 #include <WeaselUI.h>
 #include <RimeWithWeasel.h>
 #include <WeaselUtility.h>
+#include <KaokeUser.h>
 #include <winsparkle.h>
 #include <functional>
 #include <ShellScalingApi.h>
@@ -38,11 +39,13 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
   // 防止服务进程开启输入法
   ImmDisableIME(-1);
 
-  WCHAR user_name[20] = {0};
-  DWORD size = _countof(user_name);
-  GetUserName(user_name, &size);
-  if (!_wcsicmp(user_name, L"SYSTEM")) {
-    return 1;
+  // Never run as LocalSystem or a service account (e.g. started by an
+  // installer running as SYSTEM): there is no user to type for. Checked by
+  // SID; upstream compared the (localised) user name with "SYSTEM".
+  {
+    std::vector<BYTE> sid;
+    if (kaoke::GetProcessUserSid(sid) && kaoke::IsServiceAccount(sid.data()))
+      return 1;
   }
 
   HRESULT hRes = ::CoInitialize(NULL);

@@ -6,6 +6,7 @@
 #include <StringAlgorithm.hpp>
 #include <WeaselConstants.h>
 #include <WeaselUtility.h>
+#include <KaokeUser.h>
 #include "InstallOptionsDlg.h"
 
 // {BCE10CA4-3B61-4005-93F9-B6C972C7C62E}
@@ -24,15 +25,9 @@ static const GUID c_guidProfile = {
 
 // Kaoke Typing registers one TSF profile only: Lao (lo-LA), LANGID 0x0454
 // (MAKELANGID(LANG_LAO, SUBLANG_LAO_LAO)). No legacy IMM32 .ime is installed.
+// The language-list entry "0454:{CLSID}{PROFILE}" (InstallLayoutOrTip) is
+// KAOKE_LANGUAGE_LIST_ENTRY in include/KaokeUser.h.
 #define TEXTSERVICE_LANGID MAKELANGID(LANG_LAO, SUBLANG_LAO_LAO)
-// "<LANGID>:{CLSID}{profile GUID}" for InstallLayoutOrTip
-#define PSZTITLE                                                          \
-  L"0454:{BCE10CA4-3B61-4005-93F9-B6C972C7C62E}{3B20938B-F624-47A1-B56B-" \
-  L"490C9ADEAEB4}"
-#define ILOT_UNINSTALL 0x00000001
-// Documented as BOOL (the sample code on the same page uses HRESULT). The
-// result is not trusted either way: install() checks the language list.
-typedef BOOL(WINAPI* PTF_INSTALLLAYOUTORTIP)(LPCWSTR psz, DWORD dwFlags);
 
 #define WEASEL_WER_KEY                            \
   L"SOFTWARE\\Microsoft\\Windows\\Windows Error " \
@@ -293,52 +288,6 @@ void enable_profile(BOOL fEnable) {
   }
 }
 
-// Whether Kaoke Typing is in the current user's Windows language list, i.e.
-// what InstallLayoutOrTip(PSZTITLE, 0) adds: a value named PSZTITLE
-// ("0454:{CLSID}{PROFILE}", GUID case may differ) under a language subkey
-// (e.g. "lo" or "lo-LA") of HKCU\Control Panel\International\User Profile.
-// 1: found; 0: the key and a language subkey are readable but the value is
-// not there; -1: could not tell (key missing/unreadable, other layout).
-static int lao_in_language_list() {
-  HKEY hProfile = NULL;
-  if (RegOpenKeyExW(HKEY_CURRENT_USER,
-                    L"Control Panel\\International\\User Profile", 0,
-                    KEY_ENUMERATE_SUB_KEYS, &hProfile) != ERROR_SUCCESS)
-    return -1;
-  int result = -1;
-  WCHAR lang[MAX_PATH];
-  for (DWORD i = 0; result != 1; ++i) {
-    DWORD cchLang = _countof(lang);
-    LSTATUS st =
-        RegEnumKeyExW(hProfile, i, lang, &cchLang, NULL, NULL, NULL, NULL);
-    if (st == ERROR_MORE_DATA)
-      continue;  // name too long: not a language tag
-    if (st != ERROR_SUCCESS)
-      break;  // ERROR_NO_MORE_ITEMS or an error: stop
-    HKEY hLang = NULL;
-    if (RegOpenKeyExW(hProfile, lang, 0, KEY_QUERY_VALUE, &hLang) !=
-        ERROR_SUCCESS)
-      continue;
-    result = 0;  // at least one language subkey could be read
-    WCHAR name[256];
-    for (DWORD j = 0;; ++j) {
-      DWORD cchName = _countof(name);
-      st = RegEnumValueW(hLang, j, name, &cchName, NULL, NULL, NULL, NULL);
-      if (st == ERROR_MORE_DATA)
-        continue;  // longer than any "LANGID:{CLSID}{GUID}" name
-      if (st != ERROR_SUCCESS)
-        break;
-      if (_wcsicmp(name, PSZTITLE) == 0) {
-        result = 1;
-        break;
-      }
-    }
-    RegCloseKey(hLang);
-  }
-  RegCloseKey(hProfile);
-  return result;
-}
-
 // 注册TSF输入法
 int register_text_service(const std::wstring& tsf_path,
                           bool register_ime,
@@ -431,21 +380,26 @@ int install(bool silent) {
     return 1;
   }
 
-  // InstallLayoutOrTip
-  // https://learn.microsoft.com/zh-cn/windows/win32/tsf/installlayoutortip
-  // example in ref page not right with "*PTF_ INSTALLLAYOUTORTIP"
-  // space inside should be removed
-  HMODULE hInputDLL = LoadLibrary(TEXT("input.dll"));
-  if (hInputDLL) {
-    PTF_INSTALLLAYOUTORTIP pfnInstallLayoutOrTip;
-    pfnInstallLayoutOrTip =
-        (PTF_INSTALLLAYOUTORTIP)GetProcAddress(hInputDLL, "InstallLayoutOrTip");
-    if (pfnInstallLayoutOrTip) {
-      // Adds Lao to the user's language list if it is not there yet.
-      // The result is checked below via lao_in_language_list().
-      (*pfnInstallLayoutOrTip)(PSZTITLE, 0);
-    }
-    FreeLibrary(hInputDLL);
+  // Marks this installation (kept by upgrades, new after an uninstall);
+  // KaokeServer.exe adds Kaoke to each user's language list once per
+  // InstallId (include/KaokeUser.h, RegisterLanguageListOnce).
+  if (!kaoke::EnsureInstallId()) {
+    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRWRITEWEASELROOT,
+                          IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+    return 1;
+  }
+
+  // The language list is per user (HKCU) and InstallLayoutOrTip changes the
+  // *calling* account's list. Do it here only when this process runs as the
+  // user at the desktop (e.g. an admin elevating themselves). As SYSTEM
+  // (/S deployment) or as another admin (over-the-shoulder UAC) it would
+  // land in the wrong account's list: KaokeServer.exe, which runs as the
+  // user, adds it at its next start instead (I1).
+  // https://learn.microsoft.com/windows/win32/tsf/installlayoutortip
+  int in_list = -1;  // -1: cannot tell / not this account's job
+  if (kaoke::ProcessAccount() == kaoke::Account::kDesktopUser) {
+    kaoke::InstallLayoutOrTip(0);
+    in_list = kaoke::LaoInLanguageList();
   }
 
   // https://learn.microsoft.com/zh-cn/windows/win32/wer/collecting-user-mode-dumps
@@ -463,11 +417,11 @@ int install(bool silent) {
   SetRegKeyValue(HKEY_LOCAL_MACHINE, WEASEL_WER_KEY, L"DumpCount", 10,
                  REG_DWORD, true);
 
-  // Judge InstallLayoutOrTip by what it does (put PSZTITLE in the user's
+  // Judge InstallLayoutOrTip by what it does (put the entry in the user's
   // language list), not by its return value (BOOL vs HRESULT is ambiguous).
   // Only a confirmed absence (0) fails the install; if the list cannot be
-  // read (-1), carry on.
-  if (lao_in_language_list() == 0) {
+  // read, or it is not this account's list (-1), carry on.
+  if (in_list == 0) {
     MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERR_LANGUAGE_LIST,
                           IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
     return 1;
@@ -483,16 +437,9 @@ int uninstall(bool silent) {
   // 注销输入法
   int retval = 0;
 
-  HMODULE hInputDLL = LoadLibrary(TEXT("input.dll"));
-  if (hInputDLL) {
-    PTF_INSTALLLAYOUTORTIP pfnInstallLayoutOrTip;
-    pfnInstallLayoutOrTip = (PTF_INSTALLLAYOUTORTIP)GetProcAddress(
-        hInputDLL, "InstallLayoutOrTip");
-    if (pfnInstallLayoutOrTip) {
-      (*pfnInstallLayoutOrTip)(PSZTITLE, ILOT_UNINSTALL);
-    }
-    FreeLibrary(hInputDLL);
-  }
+  // Removes Kaoke from the calling account's language list only; other
+  // users' entries point to an unregistered profile after this.
+  kaoke::InstallLayoutOrTip(KAOKE_ILOT_UNINSTALL);
 
   retval += uninstall_ime_file(L".dll", silent, &register_text_service);
 
