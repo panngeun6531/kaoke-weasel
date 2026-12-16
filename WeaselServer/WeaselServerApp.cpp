@@ -39,23 +39,32 @@ int WeaselServerApp::Run() {
   }
 
   // win_sparkle_set_appcast_url("http://localhost:8000/weasel/update/appcast.xml");
-  win_sparkle_set_registry_path(WEASEL_REG_KEY_A "\\Updates");
-  // Automatic update checks are off until the user turns them on (no
-  // WinSparkle "check automatically?" prompt either). An existing choice, e.g.
-  // from KaokeSetup.exe /eu or /du, is kept.
-  if (RegGetValueW(HKEY_CURRENT_USER, WEASEL_REG_KEY L"\\Updates",
-                   L"CheckForUpdates", RRF_RT_ANY, NULL, NULL,
-                   NULL) != ERROR_SUCCESS)
-    win_sparkle_set_automatic_check_for_updates(0);
-  if (GetThreadUILanguage() ==
-      MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
-    win_sparkle_set_lang("zh-TW");
-  else if (GetThreadUILanguage() ==
-           MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED))
-    win_sparkle_set_lang("zh-CN");
-  else
-    win_sparkle_set_lang("en");
-  win_sparkle_init();
+  // Kaoke (L5): no WinSparkle at all without a real signing key
+  // (updates_enabled() in WeaselServerApp.h).
+  const bool updates = updates_enabled();
+  if (!updates)
+    ::OutputDebugStringW(
+        L"KaokeServer: EdDSAPub is the placeholder; WinSparkle not "
+        L"initialized.\n");
+  if (updates) {
+    win_sparkle_set_registry_path(WEASEL_REG_KEY_A "\\Updates");
+    // Automatic update checks are off until the user turns them on (no
+    // WinSparkle "check automatically?" prompt either). An existing choice, e.g.
+    // from KaokeSetup.exe /eu or /du, is kept.
+    if (RegGetValueW(HKEY_CURRENT_USER, WEASEL_REG_KEY L"\\Updates",
+                     L"CheckForUpdates", RRF_RT_ANY, NULL, NULL,
+                     NULL) != ERROR_SUCCESS)
+      win_sparkle_set_automatic_check_for_updates(0);
+    if (GetThreadUILanguage() ==
+        MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
+      win_sparkle_set_lang("zh-TW");
+    else if (GetThreadUILanguage() ==
+             MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED))
+      win_sparkle_set_lang("zh-CN");
+    else
+      win_sparkle_set_lang("en");
+    win_sparkle_init();
+  }
   m_ui.Create(m_server.GetHWnd());
 
   m_handler->Initialize();
@@ -69,7 +78,8 @@ int WeaselServerApp::Run() {
   m_handler->Finalize();
   m_ui.Destroy();
   tray_icon.RemoveIcon();
-  win_sparkle_cleanup();
+  if (updates)
+    win_sparkle_cleanup();
 
   return ret;
 }

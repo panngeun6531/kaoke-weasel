@@ -33,7 +33,24 @@ class WeaselServerApp {
                                     SW_SHOWNORMAL) > 32;
   }
 
+  // Kaoke (L5): WinSparkle is used only when the EdDSAPub resource holds a
+  // real key. Dev and CI builds carry the placeholder (a release refuses it,
+  // tools/check_winsparkle.py --release): WinSparkle 0.9.4 would still
+  // download the feed's installer and only then fail the signature check
+  // with an error window, and with no key at all it would accept unsigned
+  // updates. So with the placeholder or no key there is no update check.
+  static bool updates_enabled() {
+    const std::string key = GetCustomResource("EdDSAPub", "EDDSA");
+    return !key.empty() && key != "KAOKE_EDDSA_PUBLIC_KEY_PLACEHOLDER";
+  }
+
   static bool check_update() {
+    if (!updates_enabled()) {
+      ::OutputDebugStringW(
+          L"KaokeServer: no update signing key in this build; update checks "
+          L"are off.\n");
+      return false;
+    }
     // when checked manually, show testing versions too
     std::string feed_url = GetCustomResource("ManualUpdateFeedURL", "APPCAST");
     std::wstring channel{};
