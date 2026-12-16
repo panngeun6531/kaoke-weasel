@@ -324,11 +324,20 @@ int register_text_service(const std::wstring& tsf_path,
   shExInfo.lpDirectory = 0;
   shExInfo.nShow = SW_SHOW;
   shExInfo.hInstApp = 0;
-  if (ShellExecuteExW(&shExInfo)) {
+  DWORD exit_code = 0;
+  BOOL started = ShellExecuteExW(&shExInfo);
+  if (started && shExInfo.hProcess != NULL) {
     WaitForSingleObject(shExInfo.hProcess, INFINITE);
+    if (!GetExitCodeProcess(shExInfo.hProcess, &exit_code))
+      exit_code = 1;  // unknown: treat as failed
     CloseHandle(shExInfo.hProcess);
-  } else {
-    WCHAR msg[100];
+  }
+  // Kaoke: regsvr32's exit code was ignored, so a failed DllRegisterServer
+  // (which unregisters the text service again) still looked like a working
+  // install. A failed registration is an install failure. (Unregistering
+  // keeps ignoring it: the file may already be gone.)
+  if (!started || (register_ime && exit_code != 0)) {
+    WCHAR msg[512];
     CString str;
     str.LoadStringW(IDS_STR_ERRREGTSF);
     StringCchPrintfW(msg, _countof(msg), str, params.c_str());

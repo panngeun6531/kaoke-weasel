@@ -38,6 +38,16 @@ static HKL LoadUsLayout(bool* loaded_here) {
   return hkl;
 }
 
+// Registration is silent (regsvr32 /s); failures that do not stop it are
+// reported to a debugger (e.g. Sysinternals DebugView).
+static void LogRegistration(const wchar_t* what, HRESULT hr) {
+  wchar_t line[256];
+  if (SUCCEEDED(StringCchPrintfW(line, ARRAYSIZE(line),
+                                 L"Kaoke TSF registration: %s (hr=0x%08lX)\n",
+                                 what, static_cast<unsigned long>(hr))))
+    ::OutputDebugStringW(line);
+}
+
 BOOL RegisterProfiles() {
 #define CHECK_HR(hr) \
   if (FAILED(hr))    \
@@ -45,9 +55,6 @@ BOOL RegisterProfiles() {
 
   CComPtr<ITfInputProcessorProfileMgr> pInputProcessorProfileMgr;
   CHECK_HR(pInputProcessorProfileMgr.CoCreateInstance(
-      CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_ALL));
-  CComPtr<ITfInputProcessorProfiles> pInputProcessorProfiles;
-  CHECK_HR(pInputProcessorProfiles.CoCreateInstance(
       CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_ALL));
   const auto text_service_desc = get_weasel_ime_name();
   const WCHAR* text_service_desc_str = text_service_desc.c_str();
@@ -65,16 +72,36 @@ BOOL RegisterProfiles() {
   };
 
   // One Lao profile, TSF only (no legacy IMM32 .ime), with the US keyboard
-  // layout as its substitute (FIELD-1). RegisterProfile stores hklSubstitute;
-  // SubstituteKeyboardLayout sets the same value again, so a profile
-  // registered by an older build (no substitute) gets it on upgrade even if
-  // RegisterProfile kept the existing entry as it was.
+  // layout as its substitute (FIELD-1). RegisterProfile stores hklSubstitute.
+  // The substitute must never cost the IME itself: a failure here makes
+  // DllRegisterServer unregister the whole text service. So if
+  // RegisterProfile refuses the substitute, register once more without it
+  // (ConvertKeyEvent still gives RIME ASCII; only passthrough keys then
+  // follow the Lao layout), and SubstituteKeyboardLayout, which sets the
+  // same value again for a profile registered by an older build, is best
+  // effort.
   bool loaded_here = false;
   HKL us = LoadUsLayout(&loaded_here);
   HRESULT hr = register_profile(TEXTSERVICE_LANGID, us, TRUE);
-  if (SUCCEEDED(hr))
-    hr = pInputProcessorProfiles->SubstituteKeyboardLayout(
-        c_clsidTextService, TEXTSERVICE_LANGID, c_guidProfile, us);
+  if (FAILED(hr)) {
+    LogRegistration(L"RegisterProfile with the US substitute layout failed; "
+                    L"registering without it",
+                    hr);
+    hr = register_profile(TEXTSERVICE_LANGID, NULL, TRUE);
+    if (FAILED(hr))
+      LogRegistration(L"RegisterProfile without a substitute failed too", hr);
+  } else {
+    CComPtr<ITfInputProcessorProfiles> pInputProcessorProfiles;
+    HRESULT sub = pInputProcessorProfiles.CoCreateInstance(
+        CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_ALL);
+    if (SUCCEEDED(sub))
+      sub = pInputProcessorProfiles->SubstituteKeyboardLayout(
+          c_clsidTextService, TEXTSERVICE_LANGID, c_guidProfile, us);
+    if (FAILED(sub))
+      LogRegistration(L"SubstituteKeyboardLayout failed (ignored; "
+                      L"RegisterProfile already stored the substitute)",
+                      sub);
+  }
   if (loaded_here)
     ::UnloadKeyboardLayout(us);
   CHECK_HR(hr);
