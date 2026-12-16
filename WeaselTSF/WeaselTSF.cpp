@@ -94,7 +94,7 @@ STDAPI WeaselTSF::Activate(ITfThreadMgr* pThreadMgr, TfClientId tfClientId) {
   return ActivateEx(pThreadMgr, tfClientId, 0U);
 }
 
-STDAPI WeaselTSF::Deactivate() {
+STDAPI WeaselTSF::Deactivate() try {
   m_client.EndSession();
 
   _InitTextEditSink(com_ptr<ITfDocumentMgr>());
@@ -117,11 +117,13 @@ STDAPI WeaselTSF::Deactivate() {
   _cand->DestroyAll();
 
   return S_OK;
+} catch (...) {
+  return S_OK;
 }
 
 STDAPI WeaselTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
                              TfClientId tfClientId,
-                             DWORD dwFlags) {
+                             DWORD dwFlags) try {
   com_ptr<ITfDocumentMgr> pDocMgrFocus;
   _activateFlags = dwFlags;
 
@@ -166,9 +168,12 @@ STDAPI WeaselTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
 ExitError:
   Deactivate();
   return E_FAIL;
+} catch (...) {
+  Deactivate();
+  return E_FAIL;
 }
 
-STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
+STDMETHODIMP WeaselTSF::OnSetThreadFocus() try {
   std::wstring _ToggleImeOnOpenClose{};
   RegGetStringValue(HKEY_CURRENT_USER, WEASEL_REG_KEY,
                     L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
@@ -181,9 +186,13 @@ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
       _UpdateLanguageBar(_status);
   }
   return S_OK;
+} catch (...) {
+  return S_OK;
 }
-STDMETHODIMP WeaselTSF::OnKillThreadFocus() {
+STDMETHODIMP WeaselTSF::OnKillThreadFocus() try {
   _AbortComposition();
+  return S_OK;
+} catch (...) {
   return S_OK;
 }
 BOOL WeaselTSF::_InitThreadFocusSink() {
@@ -206,7 +215,7 @@ void WeaselTSF::_UninitThreadFocusSink() {
 
 STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
                                     REFGUID guidProfile,
-                                    BOOL isActivated) {
+                                    BOOL isActivated) try {
   if (!IsEqualCLSID(clsid, c_clsidTextService)) {
     return S_OK;
   }
@@ -218,6 +227,8 @@ STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
     _DeleteCandidateList();
     _ShowLanguageBar(FALSE);
   }
+  return S_OK;
+} catch (...) {
   return S_OK;
 }
 

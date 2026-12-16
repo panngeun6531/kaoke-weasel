@@ -62,7 +62,7 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
   }
 }
 
-STDAPI WeaselTSF::OnSetFocus(BOOL fForeground) {
+STDAPI WeaselTSF::OnSetFocus(BOOL fForeground) try {
   if (fForeground)
     m_client.FocusIn();
   else {
@@ -70,6 +70,8 @@ STDAPI WeaselTSF::OnSetFocus(BOOL fForeground) {
     _AbortComposition();
   }
 
+  return S_OK;
+} catch (...) {
   return S_OK;
 }
 
@@ -86,7 +88,7 @@ STDAPI WeaselTSF::OnSetFocus(BOOL fForeground) {
 STDAPI WeaselTSF::OnTestKeyDown(ITfContext* pContext,
                                 WPARAM wParam,
                                 LPARAM lParam,
-                                BOOL* pfEaten) {
+                                BOOL* pfEaten) try {
   _fTestKeyUpPending = FALSE;
   if (_fTestKeyDownPending) {
     *pfEaten = TRUE;
@@ -97,12 +99,17 @@ STDAPI WeaselTSF::OnTestKeyDown(ITfContext* pContext,
   if (*pfEaten)
     _fTestKeyDownPending = TRUE;
   return S_OK;
+} catch (...) {
+  _fTestKeyDownPending = FALSE;
+  if (pfEaten)
+    *pfEaten = FALSE;
+  return S_OK;
 }
 
 STDAPI WeaselTSF::OnKeyDown(ITfContext* pContext,
                             WPARAM wParam,
                             LPARAM lParam,
-                            BOOL* pfEaten) {
+                            BOOL* pfEaten) try {
   _fTestKeyUpPending = FALSE;
   if (_fTestKeyDownPending) {
     _fTestKeyDownPending = FALSE;
@@ -112,12 +119,17 @@ STDAPI WeaselTSF::OnKeyDown(ITfContext* pContext,
     _UpdateComposition(pContext);
   }
   return S_OK;
+} catch (...) {
+  _fTestKeyDownPending = FALSE;
+  if (pfEaten)
+    *pfEaten = FALSE;
+  return S_OK;
 }
 
 STDAPI WeaselTSF::OnTestKeyUp(ITfContext* pContext,
                               WPARAM wParam,
                               LPARAM lParam,
-                              BOOL* pfEaten) {
+                              BOOL* pfEaten) try {
   _fTestKeyDownPending = FALSE;
   if (_fTestKeyUpPending) {
     *pfEaten = TRUE;
@@ -128,12 +140,17 @@ STDAPI WeaselTSF::OnTestKeyUp(ITfContext* pContext,
   if (*pfEaten)
     _fTestKeyUpPending = TRUE;
   return S_OK;
+} catch (...) {
+  _fTestKeyUpPending = FALSE;
+  if (pfEaten)
+    *pfEaten = FALSE;
+  return S_OK;
 }
 
 STDAPI WeaselTSF::OnKeyUp(ITfContext* pContext,
                           WPARAM wParam,
                           LPARAM lParam,
-                          BOOL* pfEaten) {
+                          BOOL* pfEaten) try {
   _fTestKeyDownPending = FALSE;
   if (_fTestKeyUpPending) {
     _fTestKeyUpPending = FALSE;
@@ -143,6 +160,11 @@ STDAPI WeaselTSF::OnKeyUp(ITfContext* pContext,
     if (!_async_edit)
       _UpdateComposition(pContext);
   }
+  return S_OK;
+} catch (...) {
+  _fTestKeyUpPending = FALSE;
+  if (pfEaten)
+    *pfEaten = FALSE;
   return S_OK;
 }
 

@@ -71,7 +71,7 @@ void UIImpl::ShowWithTimeout(size_t millisec) {
 VOID CALLBACK UIImpl::OnTimer(_In_ HWND hwnd,
                               _In_ UINT uMsg,
                               _In_ UINT_PTR idEvent,
-                              _In_ DWORD dwTime) {
+                              _In_ DWORD dwTime) try {
   DLOG(INFO) << "OnTimer:";
   KillTimer(hwnd, idEvent);
   UIImpl* self = (UIImpl*)timer;
@@ -80,6 +80,7 @@ VOID CALLBACK UIImpl::OnTimer(_In_ HWND hwnd,
     self->Hide();
     self->shown = false;
   }
+} catch (...) {
 }
 
 bool UI::Create(HWND parent) {

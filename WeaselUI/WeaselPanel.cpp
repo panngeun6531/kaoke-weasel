@@ -409,7 +409,7 @@ UINT_PTR WeaselPanel::ptimer = 0;
 VOID CALLBACK WeaselPanel::OnTimer(_In_ HWND hwnd,
                                    _In_ UINT uMsg,
                                    _In_ UINT_PTR idEvent,
-                                   _In_ DWORD dwTime) {
+                                   _In_ DWORD dwTime) try {
   ::KillTimer(hwnd, idEvent);
   WeaselPanel* self = (WeaselPanel*)ptimer;
   ptimer = 0;
@@ -417,6 +417,7 @@ VOID CALLBACK WeaselPanel::OnTimer(_In_ HWND hwnd,
     self->bar_scale_ = 1.0;
     self->RedrawWindow();
   }
+} catch (...) {
 }
 
 LRESULT WeaselPanel::OnMouseMove(UINT uMsg,

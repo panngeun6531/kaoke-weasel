@@ -19,7 +19,7 @@ static BOOL IsRangeCovered(TfEditCookie ec,
 
 STDAPI WeaselTSF::OnEndEdit(ITfContext* pContext,
                             TfEditCookie ecReadOnly,
-                            ITfEditRecord* pEditRecord) {
+                            ITfEditRecord* pEditRecord) try {
   BOOL fSelectionChanged;
   IEnumTfRanges* pEnumTextChanges;
   ITfRange* pRange;
@@ -54,11 +54,13 @@ STDAPI WeaselTSF::OnEndEdit(ITfContext* pContext,
     pEnumTextChanges->Release();
   }
   return S_OK;
+} catch (...) {
+  return S_OK;
 }
 
 STDAPI WeaselTSF::OnLayoutChange(ITfContext* pContext,
                                  TfLayoutCode lcode,
-                                 ITfContextView* pContextView) {
+                                 ITfContextView* pContextView) try {
   if (!_IsComposing())
     return S_OK;
 
@@ -67,6 +69,8 @@ STDAPI WeaselTSF::OnLayoutChange(ITfContext* pContext,
 
   if (lcode == TF_LC_CHANGE)
     _UpdateCompositionWindow(pContext);
+  return S_OK;
+} catch (...) {
   return S_OK;
 }
 

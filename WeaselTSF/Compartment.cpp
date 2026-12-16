@@ -43,8 +43,10 @@ STDAPI_(ULONG) CCompartmentEventSink::Release() {
   return cr;
 }
 
-STDAPI CCompartmentEventSink::OnChange(_In_ REFGUID guidCompartment) {
+STDAPI CCompartmentEventSink::OnChange(_In_ REFGUID guidCompartment) try {
   return _callback(guidCompartment);
+} catch (...) {
+  return E_FAIL;
 }
 
 HRESULT CCompartmentEventSink::_Advise(_In_ com_ptr<IUnknown> punk,

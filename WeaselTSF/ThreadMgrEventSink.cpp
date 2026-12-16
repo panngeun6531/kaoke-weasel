@@ -10,7 +10,7 @@ STDAPI WeaselTSF::OnUninitDocumentMgr(ITfDocumentMgr* pDocMgr) {
 }
 
 STDAPI WeaselTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
-                             ITfDocumentMgr* pDocMgrPrevFocus) {
+                             ITfDocumentMgr* pDocMgrPrevFocus) try {
   _InitTextEditSink(pDocMgrFocus);
 
   com_ptr<ITfDocumentMgr> pCandidateListDocumentMgr;
@@ -24,6 +24,8 @@ STDAPI WeaselTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
     }
   }
 
+  return S_OK;
+} catch (...) {
   return S_OK;
 }
 

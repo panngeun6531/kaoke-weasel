@@ -49,7 +49,7 @@ STDAPI_(ULONG) CClassFactory::Release() {
 
 STDAPI CClassFactory::CreateInstance(IUnknown* pUnkOuter,
                                      REFIID riid,
-                                     void** ppvObject) {
+                                     void** ppvObject) try {
   WeaselTSF* pCase;
   HRESULT hr;
   if (ppvObject == NULL)
@@ -62,6 +62,8 @@ STDAPI CClassFactory::CreateInstance(IUnknown* pUnkOuter,
   hr = pCase->QueryInterface(riid, ppvObject);
   pCase->Release();  // caller still holds ref if hr == S_OK
   return hr;
+} catch (...) {
+  return E_OUTOFMEMORY;
 }
 
 STDAPI CClassFactory::LockServer(BOOL fLock) {
@@ -78,7 +80,7 @@ static void BuildGlobalObjects() {
   g_classFactory = new CClassFactory();
 }
 
-STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppvObject) {
+STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppvObject) try {
   if (g_classFactory == NULL) {
     EnterCriticalSection(&g_cs);
     if (g_classFactory == NULL)
@@ -92,6 +94,10 @@ STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppvObject) {
   }
   *ppvObject = NULL;
   return CLASS_E_CLASSNOTAVAILABLE;
+} catch (...) {
+  if (ppvObject)
+    *ppvObject = NULL;
+  return E_OUTOFMEMORY;
 }
 
 STDAPI DllCanUnloadNow() {
@@ -100,17 +106,21 @@ STDAPI DllCanUnloadNow() {
   return S_OK;
 }
 
-STDAPI DllRegisterServer() {
+STDAPI DllRegisterServer() try {
   if (!RegisterServer() || !RegisterProfiles() || !RegisterCategories()) {
     DllUnregisterServer();
     return E_FAIL;
   }
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
-STDAPI DllUnregisterServer() {
+STDAPI DllUnregisterServer() try {
   UnregisterProfiles();
   UnregisterCategories();
   UnregisterServer();
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }

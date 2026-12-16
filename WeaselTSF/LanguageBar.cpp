@@ -120,9 +120,11 @@ STDAPI CLangBarItemButton::GetStatus(DWORD* pdwStatus) {
   return S_OK;
 }
 
-STDAPI CLangBarItemButton::Show(BOOL fShow) {
+STDAPI CLangBarItemButton::Show(BOOL fShow) try {
   SetLangbarStatus(TF_LBI_STATUS_HIDDEN, fShow ? FALSE : TRUE);
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
 static LANGID GetActiveProfileLangId() {
@@ -149,7 +151,7 @@ STDAPI CLangBarItemButton::GetTooltipString(BSTR* pbstrToolTip) {
 
 STDAPI CLangBarItemButton::OnClick(TfLBIClick click,
                                    POINT pt,
-                                   const RECT* prcArea) {
+                                   const RECT* prcArea) try {
   if (click == TF_LBI_CLK_LEFT) {
     _pTextService->_HandleLangBarMenuSelect(
         ascii_mode ? ID_WEASELTRAY_DISABLE_ASCII : ID_WEASELTRAY_ENABLE_ASCII);
@@ -171,22 +173,28 @@ STDAPI CLangBarItemButton::OnClick(TfLBIClick click,
     }
   }
   return S_OK;
+} catch (...) {
+  return S_OK;
 }
 
-STDAPI CLangBarItemButton::InitMenu(ITfMenu* pMenu) {
+STDAPI CLangBarItemButton::InitMenu(ITfMenu* pMenu) try {
   HMENU menu = LoadMenuW(g_hInst, MAKEINTRESOURCE(IDR_MENU_POPUP));
   HMENU popupMenu = GetSubMenu(menu, 0);
   HMENU2ITfMenu(popupMenu, pMenu);
   DestroyMenu(menu);
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
-STDAPI CLangBarItemButton::OnMenuSelect(UINT wID) {
+STDAPI CLangBarItemButton::OnMenuSelect(UINT wID) try {
   _pTextService->_HandleLangBarMenuSelect(wID);
+  return S_OK;
+} catch (...) {
   return S_OK;
 }
 
-STDAPI CLangBarItemButton::GetIcon(HICON* phIcon) {
+STDAPI CLangBarItemButton::GetIcon(HICON* phIcon) try {
   if (ascii_mode) {
     if (_style.current_ascii_icon.empty())
       *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_EN), IMAGE_ICON,
@@ -209,6 +217,10 @@ STDAPI CLangBarItemButton::GetIcon(HICON* phIcon) {
                             GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
   }
   return (*phIcon == NULL) ? E_FAIL : S_OK;
+} catch (...) {
+  if (phIcon)
+    *phIcon = NULL;
+  return E_FAIL;
 }
 
 STDAPI CLangBarItemButton::GetText(BSTR* pbstrText) {

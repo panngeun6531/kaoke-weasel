@@ -3,7 +3,7 @@
 #include "CandidateList.h"
 #include "ResponseParser.h"
 
-STDAPI WeaselTSF::DoEditSession(TfEditCookie ec) {
+STDAPI WeaselTSF::DoEditSession(TfEditCookie ec) try {
   // get commit string from server
   std::wstring commit;
   weasel::Config config;
@@ -44,4 +44,6 @@ STDAPI WeaselTSF::DoEditSession(TfEditCookie ec) {
   _UpdateUI(*context, _status);
 
   return TRUE;
+} catch (...) {
+  return E_FAIL;
 }

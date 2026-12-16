@@ -24,7 +24,7 @@ class CStartCompositionEditSession : public CEditSession {
   BOOL _inlinePreeditEnabled;
 };
 
-STDAPI CStartCompositionEditSession::DoEditSession(TfEditCookie ec) {
+STDAPI CStartCompositionEditSession::DoEditSession(TfEditCookie ec) try {
   HRESULT hr = E_FAIL;
   com_ptr<ITfInsertAtSelection> pInsertAtSelection;
   com_ptr<ITfRange> pRangeComposition;
@@ -68,6 +68,8 @@ STDAPI CStartCompositionEditSession::DoEditSession(TfEditCookie ec) {
   }
 
   return hr;
+} catch (...) {
+  return E_FAIL;
 }
 
 void WeaselTSF::_StartComposition(com_ptr<ITfContext> pContext,
@@ -102,7 +104,7 @@ class CEndCompositionEditSession : public CEditSession {
   BOOL _clear;
 };
 
-STDAPI CEndCompositionEditSession::DoEditSession(TfEditCookie ec) {
+STDAPI CEndCompositionEditSession::DoEditSession(TfEditCookie ec) try {
   /* Clear the dummy text we set before, if any. */
   if (_pComposition == nullptr)
     return S_OK;
@@ -116,6 +118,8 @@ STDAPI CEndCompositionEditSession::DoEditSession(TfEditCookie ec) {
   _pComposition->EndComposition(ec);
   _pTextService->_FinalizeComposition();
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
 void WeaselTSF::_EndComposition(com_ptr<ITfContext> pContext, BOOL clear) {
@@ -154,7 +158,7 @@ class CGetTextExtentEditSession : public CEditSession {
   bool _enhancedPosition;
 };
 
-STDAPI CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
+STDAPI CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) try {
   com_ptr<ITfInsertAtSelection> pInsertAtSelection;
   com_ptr<ITfRange> pRangeComposition;
   ITfRange* pRange;
@@ -205,6 +209,8 @@ STDAPI CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
     _pTextService->_SetCompositionPosition(rc);
   }
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
 /* Composition Window Handling */
@@ -261,7 +267,7 @@ class CInlinePreeditEditSession : public CEditSession {
   const std::shared_ptr<weasel::Context> _context;
 };
 
-STDAPI CInlinePreeditEditSession::DoEditSession(TfEditCookie ec) {
+STDAPI CInlinePreeditEditSession::DoEditSession(TfEditCookie ec) try {
   std::wstring preedit = _context->preedit.str;
 
   com_ptr<ITfRange> pRangeComposition;
@@ -301,6 +307,8 @@ STDAPI CInlinePreeditEditSession::DoEditSession(TfEditCookie ec) {
   _pContext->SetSelection(ec, 1, &tfSelection);
 
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
 BOOL WeaselTSF::_ShowInlinePreedit(
@@ -336,7 +344,7 @@ class CInsertTextEditSession : public CEditSession {
   com_ptr<ITfComposition> _pComposition;
 };
 
-STDMETHODIMP CInsertTextEditSession::DoEditSession(TfEditCookie ec) {
+STDMETHODIMP CInsertTextEditSession::DoEditSession(TfEditCookie ec) try {
   com_ptr<ITfRange> pRange;
   TF_SELECTION tfSelection;
   HRESULT hRet = S_OK;
@@ -360,6 +368,8 @@ STDMETHODIMP CInsertTextEditSession::DoEditSession(TfEditCookie ec) {
   _pContext->SetSelection(ec, 1, &tfSelection);
 
   return hRet;
+} catch (...) {
+  return E_FAIL;
 }
 
 BOOL WeaselTSF::_InsertText(com_ptr<ITfContext> pContext,
@@ -390,12 +400,14 @@ void WeaselTSF::_UpdateComposition(com_ptr<ITfContext> pContext) {
 
 /* Composition State */
 STDAPI WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
-                                          ITfComposition* pComposition) {
+                                          ITfComposition* pComposition) try {
   // NOTE:
   // This will be called when an edit session ended up with an empty composition
   // string, Even if it is closed normally. Silly M$.
 
   _AbortComposition();
+  return S_OK;
+} catch (...) {
   return S_OK;
 }
 

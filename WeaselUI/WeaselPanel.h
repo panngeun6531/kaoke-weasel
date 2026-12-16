@@ -38,6 +38,24 @@ class WeaselPanel
   CHAIN_MSG_MAP(CDoubleBufferImpl<WeaselPanel>)
   END_MSG_MAP()
 
+  // Kaoke (FIELD-2): no C++ exception may leave a window procedure. The
+  // panel lives in the app that hosts the IME; an exception escaping a
+  // kernel-to-user callback ends that app (0xC000041D). ATL's thunk calls
+  // whatever GetWindowProc() returns, with `this` in place of the HWND.
+  static LRESULT CALLBACK GuardedWindowProc(HWND hWnd,
+                                            UINT uMsg,
+                                            WPARAM wParam,
+                                            LPARAM lParam) {
+    try {
+      return CWindowImpl<WeaselPanel, CWindow,
+                         CWeaselPanelTraits>::WindowProc(hWnd, uMsg, wParam,
+                                                         lParam);
+    } catch (...) {
+      return 0;
+    }
+  }
+  WNDPROC GetWindowProc() override { return GuardedWindowProc; }
+
   LRESULT OnCreate(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
   LRESULT OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
   LRESULT OnDpiChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);

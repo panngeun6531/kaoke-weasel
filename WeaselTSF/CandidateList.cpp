@@ -73,17 +73,21 @@ STDMETHODIMP CCandidateList::GetGUID(GUID* pguid) {
   return S_OK;
 }
 
-STDMETHODIMP CCandidateList::Show(BOOL showCandidateWindow) {
+STDMETHODIMP CCandidateList::Show(BOOL showCandidateWindow) try {
   if (showCandidateWindow)
     _ui->Show();
   else
     _ui->Hide();
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
-STDMETHODIMP CCandidateList::IsShown(BOOL* pIsShow) {
+STDMETHODIMP CCandidateList::IsShown(BOOL* pIsShow) try {
   *pIsShow = _ui->IsShown();
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
 STDMETHODIMP CCandidateList::GetUpdatedFlags(DWORD* pdwFlags) {
@@ -95,7 +99,7 @@ STDMETHODIMP CCandidateList::GetUpdatedFlags(DWORD* pdwFlags) {
   return S_OK;
 }
 
-STDMETHODIMP CCandidateList::GetDocumentMgr(ITfDocumentMgr** ppdim) {
+STDMETHODIMP CCandidateList::GetDocumentMgr(ITfDocumentMgr** ppdim) try {
   *ppdim = nullptr;
   auto pThreadMgr = _tsf->_GetThreadMgr();
   if (pThreadMgr == nullptr) {
@@ -105,19 +109,25 @@ STDMETHODIMP CCandidateList::GetDocumentMgr(ITfDocumentMgr** ppdim) {
     return E_FAIL;
   }
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
-STDMETHODIMP CCandidateList::GetCount(UINT* pCandidateCount) {
+STDMETHODIMP CCandidateList::GetCount(UINT* pCandidateCount) try {
   *pCandidateCount = static_cast<UINT>(_ui->ctx().cinfo.candies.size());
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
-STDMETHODIMP CCandidateList::GetSelection(UINT* pSelectedCandidateIndex) {
+STDMETHODIMP CCandidateList::GetSelection(UINT* pSelectedCandidateIndex) try {
   *pSelectedCandidateIndex = _ui->ctx().cinfo.highlighted;
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
-STDMETHODIMP CCandidateList::GetString(UINT uIndex, BSTR* pbstr) {
+STDMETHODIMP CCandidateList::GetString(UINT uIndex, BSTR* pbstr) try {
   *pbstr = nullptr;
   auto& cinfo = _ui->ctx().cinfo;
   if (uIndex >= cinfo.candies.size())
@@ -127,6 +137,8 @@ STDMETHODIMP CCandidateList::GetString(UINT uIndex, BSTR* pbstr) {
   *pbstr = SysAllocStringLen(str.c_str(), static_cast<UINT>(str.size()) + 1);
 
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
 STDMETHODIMP CCandidateList::GetPageIndex(UINT* pIndex,
@@ -155,20 +167,26 @@ STDMETHODIMP CCandidateList::GetCurrentPage(UINT* puPage) {
   return S_OK;
 }
 
-STDMETHODIMP CCandidateList::SetSelection(UINT nIndex) {
+STDMETHODIMP CCandidateList::SetSelection(UINT nIndex) try {
   _ui->ctx().cinfo.highlighted = nIndex;
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
-STDMETHODIMP CCandidateList::Finalize(void) {
+STDMETHODIMP CCandidateList::Finalize(void) try {
   Destroy();
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
-STDMETHODIMP CCandidateList::Abort(void) {
+STDMETHODIMP CCandidateList::Abort(void) try {
   _tsf->_AbortComposition(true);
   Destroy();
   return S_OK;
+} catch (...) {
+  return E_FAIL;
 }
 
 STDMETHODIMP CCandidateList::SetIntegrationStyle(GUID guidIntegrationStyle) {
@@ -193,9 +211,11 @@ STDMETHODIMP CCandidateList::ShowCandidateNumbers(BOOL* pIsShow) {
   return S_OK;
 }
 
-STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
+STDMETHODIMP CCandidateList::FinalizeExactCompositionString() try {
   _tsf->_AbortComposition(false);
   return E_NOTIMPL;
+} catch (...) {
+  return E_FAIL;
 }
 
 void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
