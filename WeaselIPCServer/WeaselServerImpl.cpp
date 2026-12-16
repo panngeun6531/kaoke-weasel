@@ -44,6 +44,16 @@ class PipeServer : public PipeChannel<DWORD, PipeMessage> {
      higher and not an AppContainer. Call after a message has been read
      (impersonation needs that). False if its token cannot be read. */
   static bool _ClientMayControl(HANDLE pipe);
+  /* Kaoke (M3): the pipe's owner SID and DACL as they were when this server
+     took the name (all instances share one descriptor). */
+  bool _RememberSecurity(HANDLE pipe);
+  /* True only if the pipe's owner and DACL are still exactly those. Same-user
+     code can rewrite the DACL (the owner has WRITE_DAC), e.g. to let
+     another account add instances; the server then stops. */
+  bool _SecurityUnchanged(HANDLE pipe) const;
+  static bool _ReadSecurity(HANDLE pipe,
+                            std::vector<BYTE>& owner,
+                            std::vector<BYTE>& dacl);
   /* Create the next (not first) instance into `listening`. False if the
      server must stop; true otherwise, with `listening` still invalid after a
      transient error. */
@@ -54,6 +64,9 @@ class PipeServer : public PipeChannel<DWORD, PipeMessage> {
   HANDLE listening = INVALID_HANDLE_VALUE;
   /* The last connection id given out (only Listen's thread uses it). */
   ULONGLONG last_connection = 0;
+  /* See _RememberSecurity. */
+  std::vector<BYTE> owner_at_start;
+  std::vector<BYTE> dacl_at_start;
 };
 }  // namespace weasel
 
@@ -582,6 +595,11 @@ bool PipeServer::CreateFirstInstance() {
       listening = INVALID_HANDLE_VALUE;
       return false;
     }
+    if (!_RememberSecurity(listening)) {
+      ::CloseHandle(listening);
+      listening = INVALID_HANDLE_VALUE;
+      return false;
+    }
     _Log(L"joined the IPC pipe left by the previous KaokeServer", err);
     return true;
   }
@@ -593,7 +611,53 @@ bool PipeServer::CreateFirstInstance() {
     listening = INVALID_HANDLE_VALUE;
     return false;
   }
+  if (!_RememberSecurity(listening)) {
+    ::CloseHandle(listening);
+    listening = INVALID_HANDLE_VALUE;
+    return false;
+  }
   return true;
+}
+
+bool PipeServer::_ReadSecurity(HANDLE pipe,
+                               std::vector<BYTE>& owner,
+                               std::vector<BYTE>& dacl) {
+  PSID o = NULL;
+  PACL d = NULL;
+  PSECURITY_DESCRIPTOR sd = NULL;
+  if (::GetSecurityInfo(pipe, SE_KERNEL_OBJECT,
+                        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                        &o, NULL, &d, NULL, &sd) != ERROR_SUCCESS) {
+    if (sd != NULL)
+      ::LocalFree(sd);
+    return false;
+  }
+  // A NULL DACL (everyone allowed) is never ours.
+  const bool ok = o != NULL && ::IsValidSid(o) && d != NULL && ::IsValidAcl(d);
+  if (ok) {
+    const BYTE* ob = reinterpret_cast<const BYTE*>(o);
+    const BYTE* db = reinterpret_cast<const BYTE*>(d);
+    owner.assign(ob, ob + ::GetLengthSid(o));
+    dacl.assign(db, db + d->AclSize);
+  }
+  ::LocalFree(sd);
+  return ok;
+}
+
+bool PipeServer::_RememberSecurity(HANDLE pipe) {
+  if (!_ReadSecurity(pipe, owner_at_start, dacl_at_start)) {
+    _Log(L"cannot read the IPC pipe's owner and DACL. Not serving.",
+         ::GetLastError());
+    return false;
+  }
+  return true;
+}
+
+bool PipeServer::_SecurityUnchanged(HANDLE pipe) const {
+  std::vector<BYTE> owner, dacl;
+  return !owner_at_start.empty() && !dacl_at_start.empty() &&
+         _ReadSecurity(pipe, owner, dacl) && owner == owner_at_start &&
+         dacl == dacl_at_start;
 }
 
 bool PipeServer::_NextInstance() {
@@ -609,8 +673,8 @@ bool PipeServer::_NextInstance() {
   }
   // Instances share the security descriptor of the first one. If the name
   // was ever free and someone else created it, this instance would be theirs.
-  if (!_PipeOwnerIsCurrentUser(next)) {
-    _Log(L"the IPC pipe's owner is not this user. Stopping.",
+  if (!_PipeOwnerIsCurrentUser(next) || !_SecurityUnchanged(next)) {
+    _Log(L"the IPC pipe's owner or DACL is not the one it had. Stopping.",
          ERROR_INVALID_OWNER);
     ::CloseHandle(next);
     return false;
@@ -651,6 +715,15 @@ void PipeServer::Listen(ServerHandler const& handler,
     }
     HANDLE pipe = listening;
     listening = INVALID_HANDLE_VALUE;
+    // Kaoke (M3): re-verify the pipe's owner and DACL at every accepted
+    // connection. If they changed (e.g. someone granted another account
+    // FILE_CREATE_PIPE_INSTANCE), stop serving: the server exits.
+    if (!_SecurityUnchanged(pipe)) {
+      _Log(L"the IPC pipe's owner or DACL changed. Stopping.",
+           ERROR_INVALID_SECURITY_DESCR);
+      _FinalizePipe(pipe);
+      return;
+    }
     if (!_NextInstance()) {
       _FinalizePipe(pipe);
       return;

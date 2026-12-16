@@ -63,11 +63,10 @@ class PipeChannelBase {
   /* Server: true only if the pipe's DACL is, ACE for ACE, the DACL of this
      channel's security attributes. */
   bool _PipeDaclIsOurs(HANDLE pipe);
-  /* Client: true only if the server end of `pipe` belongs to this user. */
+  /* Client: true only if the server end of `pipe` belongs to this user.
+     A client that is not sandboxed also requires that it could inspect the
+     server process (M3). */
   static bool _ServerIsCurrentUser(HANDLE pipe);
-  /* True if `token` is an AppContainer token or below Medium integrity;
-     false if not, or if that cannot be read. */
-  static bool _TokenIsSandboxed(HANDLE token);
   inline bool _Invalid(HANDLE p) const { return p == INVALID_HANDLE_VALUE; }
 
  protected:

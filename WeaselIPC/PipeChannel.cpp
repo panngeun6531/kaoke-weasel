@@ -222,62 +222,45 @@ bool PipeChannelBase::_ServerIsCurrentUser(HANDLE pipe) {
   if (!_PipeOwnerIsCurrentUser(pipe))
     return false;
 
-  // Extra check where possible: the server process's token. Reject a token
-  // whose user differs from ours, whose integrity is below Medium, or that is
-  // an AppContainer token: KaokeServer is none of these, but this user's own
-  // low-integrity or AppContainer code could have created the pipe first
-  // (residual risk in docs/identity.md). AppContainer clients usually cannot
-  // open the server process, and medium clients cannot open an elevated
-  // server's token; such failures, and failed queries, are "no information",
-  // not a mismatch.
+  // Second check: the server process's token. Reject a token whose user
+  // differs from ours, whose integrity is below Medium, or that is an
+  // AppContainer token: KaokeServer is none of these, but this user's own
+  // low-integrity or AppContainer code could have created the pipe first,
+  // or another account could serve it after a DACL rewrite (residual risk
+  // in docs/identity.md).
   std::vector<BYTE> me;
   if (!GetCurrentUserAndSession(me, NULL))
     return false;
-  bool same = true;
+  // Kaoke (M3): only a sandboxed client (AppContainer or below Medium) may
+  // accept a server it cannot inspect: it usually cannot open the server
+  // process at all. A Medium or High client can always open its own user's
+  // KaokeServer and read its token (the server runs at Medium: it refuses to
+  // run sandboxed and hands an elevated start to the desktop shell), so for
+  // it "cannot inspect" is evidence of another account's process: reject.
+  // If our own state cannot be read, we are treated as not sandboxed.
+  const bool no_info_ok = CurrentProcessSandboxState() == 1;
   ULONG pid = 0;
-  if (::GetNamedPipeServerProcessId(pipe, &pid)) {
-    HANDLE process =
-        ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (process != NULL) {
-      HANDLE token = NULL;
-      if (::OpenProcessToken(process, TOKEN_QUERY, &token)) {
-        std::vector<BYTE> server;
-        if (GetTokenUserSid(token, server) &&
-            !::EqualSid(server.data(), me.data()))
-          same = false;
-        if (same && _TokenIsSandboxed(token))
-          same = false;
-        ::CloseHandle(token);
-      }
-      ::CloseHandle(process);
+  if (!::GetNamedPipeServerProcessId(pipe, &pid))
+    return no_info_ok;
+  HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (process == NULL)
+    return no_info_ok;
+  bool ok = no_info_ok;
+  HANDLE token = NULL;
+  if (::OpenProcessToken(process, TOKEN_QUERY, &token)) {
+    std::vector<BYTE> server;
+    if (!GetTokenUserSid(token, server)) {
+      ok = no_info_ok;
+    } else if (!::EqualSid(server.data(), me.data())) {
+      ok = false;
+    } else {
+      const int sandboxed = TokenSandboxState(token);
+      ok = sandboxed == 0 || (sandboxed < 0 && no_info_ok);
     }
+    ::CloseHandle(token);
   }
-  return same;
-}
-
-bool PipeChannelBase::_TokenIsSandboxed(HANDLE token) {
-  DWORD len = 0;
-  DWORD app_container = 0;
-  if (::GetTokenInformation(token, TokenIsAppContainer, &app_container,
-                            sizeof(app_container), &len) &&
-      app_container != 0)
-    return true;
-  len = 0;
-  ::GetTokenInformation(token, TokenIntegrityLevel, NULL, 0, &len);
-  if (len == 0)
-    return false;
-  std::vector<BYTE> info(len);
-  if (!::GetTokenInformation(token, TokenIntegrityLevel, info.data(), len,
-                             &len))
-    return false;
-  PSID label = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(info.data())->Label.Sid;
-  if (label == NULL || !::IsValidSid(label))
-    return false;
-  UCHAR count = *::GetSidSubAuthorityCount(label);
-  if (count == 0)
-    return false;
-  DWORD rid = *::GetSidSubAuthority(label, count - 1);
-  return rid < SECURITY_MANDATORY_MEDIUM_RID;
+  ::CloseHandle(process);
+  return ok;
 }
 
 bool PipeChannelBase::_PipeDaclIsOurs(HANDLE pipe) {
