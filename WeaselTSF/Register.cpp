@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "Register.h"
 #include <strsafe.h>
+#include <vector>
 #include <WeaselUtility.h>
 
 #define CLSID_STRLEN 38  // strlen("{xxxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxx}")
@@ -10,6 +11,33 @@ static const char c_szTipKeyPrefix[] = "Software\\Microsft\\CTF\\TIP\\";
 static const char c_szInProcSvr32[] = "InprocServer32";
 static const char c_szModelName[] = "ThreadingModel";
 
+// FIELD-1: the keyboard layout under the Kaoke profile. Without a substitute
+// layout the TIP runs over the Lao language's default layout (00000454, Lao
+// letters on the letter keys): keys RIME does not eat (ascii mode, English
+// passthrough) were typed as Lao letters by the app. US (KLID 00000409, HKL
+// 0x04090409 on every system) is what romanised Lao is typed on.
+static const HKL kUsLayout = reinterpret_cast<HKL>(static_cast<ULONG_PTR>(0x04090409));
+
+// The US HKL, loaded in this process if it was not loaded yet (in case TSF
+// checks that a substitute HKL is a loaded layout). *loaded_here says whether
+// this call loaded it, so the caller can unload it again.
+static HKL LoadUsLayout(bool* loaded_here) {
+  *loaded_here = false;
+  int n = ::GetKeyboardLayoutList(0, NULL);
+  if (n > 0) {
+    std::vector<HKL> layouts(n);
+    n = ::GetKeyboardLayoutList(n, layouts.data());
+    for (int i = 0; i < n; ++i)
+      if (layouts[i] == kUsLayout)
+        return kUsLayout;
+  }
+  HKL hkl = ::LoadKeyboardLayoutW(L"00000409", KLF_NOTELLSHELL);
+  if (hkl == NULL)
+    return kUsLayout;  // the value is fixed; TSF loads it on activation
+  *loaded_here = (hkl == kUsLayout);
+  return hkl;
+}
+
 BOOL RegisterProfiles() {
 #define CHECK_HR(hr) \
   if (FAILED(hr))    \
@@ -17,6 +45,9 @@ BOOL RegisterProfiles() {
 
   CComPtr<ITfInputProcessorProfileMgr> pInputProcessorProfileMgr;
   CHECK_HR(pInputProcessorProfileMgr.CoCreateInstance(
+      CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_ALL));
+  CComPtr<ITfInputProcessorProfiles> pInputProcessorProfiles;
+  CHECK_HR(pInputProcessorProfiles.CoCreateInstance(
       CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_ALL));
   const auto text_service_desc = get_weasel_ime_name();
   const WCHAR* text_service_desc_str = text_service_desc.c_str();
@@ -33,8 +64,20 @@ BOOL RegisterProfiles() {
         hkl, 0, enable, 0);
   };
 
-  // One Lao profile, TSF only: no legacy IMM32 .ime, so no substitute HKL.
-  CHECK_HR(register_profile(TEXTSERVICE_LANGID, NULL, TRUE));
+  // One Lao profile, TSF only (no legacy IMM32 .ime), with the US keyboard
+  // layout as its substitute (FIELD-1). RegisterProfile stores hklSubstitute;
+  // SubstituteKeyboardLayout sets the same value again, so a profile
+  // registered by an older build (no substitute) gets it on upgrade even if
+  // RegisterProfile kept the existing entry as it was.
+  bool loaded_here = false;
+  HKL us = LoadUsLayout(&loaded_here);
+  HRESULT hr = register_profile(TEXTSERVICE_LANGID, us, TRUE);
+  if (SUCCEEDED(hr))
+    hr = pInputProcessorProfiles->SubstituteKeyboardLayout(
+        c_clsidTextService, TEXTSERVICE_LANGID, c_guidProfile, us);
+  if (loaded_here)
+    ::UnloadKeyboardLayout(us);
+  CHECK_HR(hr);
 #undef CHECK_HR
 
   return TRUE;
@@ -45,6 +88,13 @@ void UnregisterProfiles() {
   if (FAILED(pInputProcessorProfileMgr.CoCreateInstance(
           CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_ALL)))
     return;
+  // Symmetric with RegisterProfiles: drop the substitute layout, then the
+  // profile (UnregisterProfile removes the whole profile entry anyway).
+  CComPtr<ITfInputProcessorProfiles> pInputProcessorProfiles;
+  if (SUCCEEDED(pInputProcessorProfiles.CoCreateInstance(
+          CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_ALL)))
+    pInputProcessorProfiles->SubstituteKeyboardLayout(
+        c_clsidTextService, TEXTSERVICE_LANGID, c_guidProfile, NULL);
   const auto unregister_profile = [&](LANGID id) {
     pInputProcessorProfileMgr->UnregisterProfile(c_clsidTextService, id,
                                                  c_guidProfile, 0);

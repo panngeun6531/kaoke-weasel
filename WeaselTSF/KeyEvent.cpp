@@ -1,6 +1,61 @@
 ﻿#include "stdafx.h"
 #include <KeyEvent.h>
 
+// Kaoke (FIELD-1): the character a key types is taken from the US keyboard
+// layout, whatever layout the thread has. Lao's default layout (00000454)
+// puts Lao letters on the letter keys, so with it ToUnicodeEx(..., NULL)
+// gave RIME Lao code points instead of a-z and nothing was composed. The TSF
+// profile registers US (HKL 0x04090409) as its substitute layout
+// (Register.cpp), so the thread's layout is normally US already; this keeps
+// RIME on ASCII even if Windows did not apply the substitute.
+//
+// A fixed table instead of ToUnicodeEx(..., <US HKL>): ToUnicodeEx only uses
+// an HKL that is loaded in the session and otherwise silently falls back to
+// the thread's layout (Lao), i.e. it would fail exactly when this defence is
+// needed; and loading US with LoadKeyboardLayout from inside every app could
+// add an unwanted "US" keyboard to the user's input list. The table is the
+// US layout (KBDUS) for every key it types a character with; Space, Tab,
+// Enter, the numeric keypad etc. are handled by TranslateKeycode.
+// Returns 0 for any other key.
+static WCHAR UsLayoutChar(UINT vkey, bool shift, bool caps) {
+  if (vkey >= 'A' && vkey <= 'Z') {
+    // Caps Lock affects letters only; Shift reverses it.
+    bool upper = shift != caps;
+    return static_cast<WCHAR>(upper ? vkey : vkey - 'A' + 'a');
+  }
+  if (vkey >= '0' && vkey <= '9') {
+    static const char shifted_digits[] = ")!@#$%^&*(";
+    return static_cast<WCHAR>(shift ? shifted_digits[vkey - '0'] : vkey);
+  }
+  switch (vkey) {
+    case VK_OEM_1:
+      return shift ? L':' : L';';
+    case VK_OEM_PLUS:
+      return shift ? L'+' : L'=';
+    case VK_OEM_COMMA:
+      return shift ? L'<' : L',';
+    case VK_OEM_MINUS:
+      return shift ? L'_' : L'-';
+    case VK_OEM_PERIOD:
+      return shift ? L'>' : L'.';
+    case VK_OEM_2:
+      return shift ? L'?' : L'/';
+    case VK_OEM_3:
+      return shift ? L'~' : L'`';
+    case VK_OEM_4:
+      return shift ? L'{' : L'[';
+    case VK_OEM_5:
+      return shift ? L'|' : L'\\';
+    case VK_OEM_6:
+      return shift ? L'}' : L']';
+    case VK_OEM_7:
+      return shift ? L'"' : L'\'';
+    case VK_OEM_102:  // the extra key of ISO keyboards; US layout: \ and |
+      return shift ? L'|' : L'\\';
+  }
+  return 0;
+}
+
 bool ConvertKeyEvent(UINT vkey,
                      KeyInfo kinfo,
                      const LPBYTE keyState,
@@ -41,16 +96,12 @@ bool ConvertKeyEvent(UINT vkey,
     return true;
   }
 
-  const int buf_len = 8;
-  static WCHAR buf[buf_len];
-  static BYTE table[256];
-  // 清除Ctrl、Alt鍵狀態，以令ToUnicodeEx()返回字符
-  memcpy(table, keyState, sizeof(table));
-  table[VK_CONTROL] = 0;
-  table[VK_MENU] = 0;
-  int ret = ToUnicodeEx(vkey, UINT(kinfo), table, buf, buf_len, 0, NULL);
-  if (ret == 1) {
-    result.keycode = UINT(buf[0]);
+  // Ctrl and Alt are ignored for the character (upstream cleared them before
+  // ToUnicodeEx for the same reason); they are already in result.mask.
+  WCHAR ch = UsLayoutChar(vkey, (keyState[VK_SHIFT] & KEY_DOWN) != 0,
+                          (keyState[VK_CAPITAL] & TOGGLED) != 0);
+  if (ch != 0) {
+    result.keycode = UINT(ch);
     return true;
   }
 
