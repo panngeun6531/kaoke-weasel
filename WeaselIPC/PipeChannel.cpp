@@ -38,10 +38,15 @@ PipeChannelBase::PipeChannelBase(PipeChannelBase&& r)
       buffer(std::move(r.buffer)),
       hpipe(r.hpipe),
       has_body(r.has_body),
-      sa(r.sa) {};
+      sa(r.sa) {
+  // Kaoke: the handle moves; `r` must not close it too.
+  r.hpipe = INVALID_HANDLE_VALUE;
+}
 
 PipeChannelBase::~PipeChannelBase() {
-  _FinalizePipe(hpipe);
+  // hpipe is only ever a client handle (server instances are owned by
+  // PipeServer::Listen), so close it without DisconnectNamedPipe.
+  _ClosePipe(hpipe);
 }
 
 bool PipeChannelBase::_Ensure(ULONGLONG deadline) {
@@ -111,7 +116,15 @@ HANDLE PipeChannelBase::_TryConnect() {
   return INVALID_HANDLE_VALUE;
 }
 
+// Kaoke: true for INVALID_HANDLE_VALUE (also the current-process pseudo
+// handle) and NULL: never pass these to a pipe function or CloseHandle.
+static inline bool _NoHandle(HANDLE h) {
+  return h == INVALID_HANDLE_VALUE || h == NULL;
+}
+
 size_t PipeChannelBase::_WritePipe(HANDLE pipe, size_t s, char* b) {
+  if (_NoHandle(pipe))
+    _ThrowCode(static_cast<DWORD>(ERROR_INVALID_HANDLE));
   DWORD lwritten;
   if (!::WriteFile(pipe, b, s, &lwritten, NULL) || lwritten <= 0) {
     _ThrowLastError;
@@ -121,14 +134,26 @@ size_t PipeChannelBase::_WritePipe(HANDLE pipe, size_t s, char* b) {
 }
 
 void PipeChannelBase::_FinalizePipe(HANDLE& p) {
-  if (!_Invalid(p)) {
-    DisconnectNamedPipe(p);
-    CloseHandle(p);
-  }
+  // Take the handle out of its owner first, so it is closed at most once.
+  HANDLE h = p;
   p = INVALID_HANDLE_VALUE;
+  if (_NoHandle(h))
+    return;
+  ::DisconnectNamedPipe(h);
+  ::CloseHandle(h);
+}
+
+void PipeChannelBase::_ClosePipe(HANDLE& p) {
+  HANDLE h = p;
+  p = INVALID_HANDLE_VALUE;
+  if (_NoHandle(h))
+    return;
+  ::CloseHandle(h);
 }
 
 void PipeChannelBase::_Receive(HANDLE pipe, LPVOID msg, size_t rec_len) {
+  if (_NoHandle(pipe))
+    _ThrowCode(static_cast<DWORD>(ERROR_INVALID_HANDLE));
   DWORD lread;
   BOOL success = ::ReadFile(pipe, msg, rec_len, &lread, NULL);
   if (!success) {

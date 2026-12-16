@@ -29,7 +29,16 @@ class PipeChannelBase {
   /* Try to connect for one time */
   HANDLE _TryConnect();
   size_t _WritePipe(HANDLE p, size_t s, char* b);
+  /* Kaoke: `p` is the single owner of its handle. Both functions set `p` to
+     INVALID_HANDLE_VALUE *before* closing, and never close INVALID_HANDLE_VALUE
+     (which is also the current-process pseudo handle) or NULL, so a handle is
+     closed at most once and a closed value is never used again. Processes
+     with strict handle checking (e.g. the Start menu's SearchHost.exe) die on
+     any use of a closed handle (FIELD-2). */
+  /* Server: disconnect and close one server instance. */
   void _FinalizePipe(HANDLE& p);
+  /* Client: close the client end (DisconnectNamedPipe is for servers). */
+  void _ClosePipe(HANDLE& p);
   void _Receive(HANDLE pipe, LPVOID msg, size_t rec_len);
   /* Server: create one instance of the pipe (not yet connected). With
      `first`, FILE_FLAG_FIRST_PIPE_INSTANCE is used, so this fails with
@@ -90,7 +99,7 @@ class PipeChannel : public PipeChannelBase {
 
   bool Connect() { return _Ensure(); }
   bool Connected() const { return !_Invalid(hpipe); }
-  void Disconnect() { _FinalizePipe(hpipe); }
+  void Disconnect() { _ClosePipe(hpipe); }
 
   /* Write data to buffer */
 
@@ -116,7 +125,14 @@ class PipeChannel : public PipeChannelBase {
       throw static_cast<DWORD>(ERROR_PIPE_NOT_CONNECTED);
     }
     _SendRequest(msg, deadline);
-    return _ReceiveResponse();
+    try {
+      return _ReceiveResponse();
+    } catch (...) {
+      // The reply was not read (whole or in part): this connection is out of
+      // step, so drop it; the next call connects afresh.
+      _ClosePipe(hpipe);
+      throw;
+    }
   }
 
   void ClearBufferStream() {
@@ -157,7 +173,7 @@ class PipeChannel : public PipeChannelBase {
     try {
       _WritePipe(hpipe, data_sz, pbuff);
     } catch (...) {
-      _FinalizePipe(hpipe);
+      _ClosePipe(hpipe);
       if (!_Ensure(deadline)) {
         ClearBufferStream();
         throw static_cast<DWORD>(ERROR_PIPE_NOT_CONNECTED);
@@ -165,6 +181,7 @@ class PipeChannel : public PipeChannelBase {
       try {
         _WritePipe(hpipe, data_sz, pbuff);
       } catch (...) {
+        _ClosePipe(hpipe);
         ClearBufferStream();
         throw;
       }
