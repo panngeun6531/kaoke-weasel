@@ -27,8 +27,16 @@ class PipeChannelBase {
   size_t _WritePipe(HANDLE p, size_t s, char* b);
   void _FinalizePipe(HANDLE& p);
   void _Receive(HANDLE pipe, LPVOID msg, size_t rec_len);
-  /* Try to get a connection from client */
-  HANDLE _ConnectServerPipe(std::wstring& pn);
+  /* Server: create one instance of the pipe (not yet connected). With
+     `first`, FILE_FLAG_FIRST_PIPE_INSTANCE is used, so this fails with
+     ERROR_ACCESS_DENIED if any process already holds the name. Returns
+     INVALID_HANDLE_VALUE (last error set) on failure, and never creates a
+     pipe without this channel's security attributes. */
+  HANDLE _CreateServerPipe(bool first);
+  /* True only if the pipe's owner SID is this process's user SID. */
+  static bool _PipeOwnerIsCurrentUser(HANDLE pipe);
+  /* Client: true only if the server end of `pipe` belongs to this user. */
+  static bool _ServerIsCurrentUser(HANDLE pipe);
   inline bool _Invalid(HANDLE p) const { return p == INVALID_HANDLE_VALUE; }
 
  protected:

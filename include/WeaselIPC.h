@@ -2,8 +2,10 @@
 #include <WeaselIPCData.h>
 #include <WeaselUtility.h>
 #include <windows.h>
+#include <sddl.h>
 #include <functional>
 #include <memory>
+#include <vector>
 #include <KeyEvent.h>
 
 #define WEASEL_IPC_WINDOW L"KaokeTypingIPCWindow_1.0"
@@ -167,12 +169,72 @@ class Server {
   ServerImpl* m_pImpl;
 };
 
+// Kaoke: the pipe is named after the user's SID and the logon session, and
+// both ends check that the other side is the same user (see "IPC security"
+// in docs/identity.md of the kaoke-typing repository).
+
+// Copies the user SID of `token` (opened with TOKEN_QUERY) into `sid`.
+inline bool GetTokenUserSid(HANDLE token, std::vector<BYTE>& sid) {
+  DWORD size = 0;
+  ::GetTokenInformation(token, TokenUser, NULL, 0, &size);
+  if (size == 0)
+    return false;
+  std::vector<BYTE> info(size);
+  if (!::GetTokenInformation(token, TokenUser, info.data(), size, &size))
+    return false;
+  PSID user = reinterpret_cast<TOKEN_USER*>(info.data())->User.Sid;
+  if (user == NULL || !::IsValidSid(user))
+    return false;
+  DWORD len = ::GetLengthSid(user);
+  sid.assign(len, 0);
+  return ::CopySid(len, sid.data(), user) != FALSE;
+}
+
+// The user SID and the session id of this process's token. The token is
+// opened with TOKEN_QUERY only, which works in AppContainer and low-integrity
+// processes too, and no other process is opened.
+inline bool GetCurrentUserAndSession(std::vector<BYTE>& sid, DWORD* session) {
+  HANDLE token = NULL;
+  if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
+    return false;
+  bool ok = GetTokenUserSid(token, sid);
+  if (ok && session) {
+    DWORD len = 0;
+    ok = ::GetTokenInformation(token, TokenSessionId, session, sizeof(DWORD),
+                               &len) != FALSE;
+  }
+  ::CloseHandle(token);
+  return ok;
+}
+
+// "S-1-5-21-..." for `sid`, or "" on failure.
+inline std::wstring SidToString(PSID sid) {
+  LPWSTR str = NULL;
+  if (!::ConvertSidToStringSidW(sid, &str))
+    return L"";
+  std::wstring res(str);
+  ::LocalFree(str);
+  return res;
+}
+
+// \\.\pipe\KaokeTypingNamedPipe_<user SID>_<session id>, or "" if this
+// process's user or session cannot be read (nothing can then connect to or
+// create the pipe, so this fails closed).
 inline std::wstring GetPipeName() {
+  std::vector<BYTE> sid;
+  DWORD session = 0;
+  if (!GetCurrentUserAndSession(sid, &session))
+    return L"";
+  std::wstring sid_string = SidToString(sid.data());
+  if (sid_string.empty())
+    return L"";
   std::wstring pipe_name;
   pipe_name += L"\\\\.\\pipe\\";
-  pipe_name += getUsername();
-  pipe_name += L"\\";
   pipe_name += WEASEL_IPC_PIPE_NAME;
+  pipe_name += L"_";
+  pipe_name += sid_string;
+  pipe_name += L"_";
+  pipe_name += std::to_wstring(session);
   return pipe_name;
 }
 }  // namespace weasel

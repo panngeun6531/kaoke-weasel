@@ -15,12 +15,25 @@ class PipeServer : public PipeChannel<DWORD, PipeMessage> {
   PipeServer(std::wstring&& pn_cmd, SECURITY_ATTRIBUTES* s);
 
  public:
+  /* Kaoke: create the first pipe instance with FILE_FLAG_FIRST_PIPE_INSTANCE.
+     False if that fails (ERROR_ACCESS_DENIED: another process already holds
+     the name); the server must then not serve. Call once, before Listen. */
+  bool CreateFirstInstance();
+  /* Returns only if the server must stop (see _NextInstance). */
   void Listen(ServerHandler const& handler);
   /* Get a server runner */
   ServerRunner GetServerRunner(ServerHandler const& handler);
 
  private:
   void _ProcessPipeThread(HANDLE pipe, ServerHandler const& handler);
+  /* Create the next (not first) instance into `listening`. False if the
+     server must stop; true otherwise, with `listening` still invalid after a
+     transient error. */
+  bool _NextInstance();
+  static void _Log(const wchar_t* what, DWORD err);
+
+  /* The instance waiting for the next client. */
+  HANDLE listening = INVALID_HANDLE_VALUE;
 };
 }  // namespace weasel
 
@@ -29,9 +42,9 @@ using namespace weasel;
 extern CAppModule _Module;
 
 ServerImpl::ServerImpl()
-    : m_pRequestHandler(NULL),
-      m_darkMode(IsUserDarkMode()),
-      channel(std::make_unique<PipeServer>(GetPipeName(), sa.get_attr())) {
+    : channel(std::make_unique<PipeServer>(GetPipeName(), sa.get_attr())),
+      m_pRequestHandler(NULL),
+      m_darkMode(IsUserDarkMode()) {
   m_hUser32Module = GetModuleHandle(_T("user32.dll"));
 }
 
@@ -150,6 +163,13 @@ int ServerImpl::Start() {
     return 0;  // assure single instance
   }
 
+  // Kaoke: own the pipe name before anything else. If another process
+  // already holds it (another account squatting it, for example), do not
+  // serve at all: no retry, and the IME clients refuse that pipe anyway.
+  if (!channel->CreateFirstInstance()) {
+    return 0;
+  }
+
   HWND hwnd = Create(NULL);
 
   return (int)hwnd;
@@ -175,8 +195,12 @@ int ServerImpl::Run() {
     std::lock_guard guard(g_api_mutex);
     HandlePipeMessage(msg, resp);
   };
-  pipeThread = std::make_unique<boost::thread>(
-      [this, &listener]() { channel->Listen(listener); });
+  pipeThread = std::make_unique<boost::thread>([this, &listener]() {
+    channel->Listen(listener);
+    // Kaoke: Listen returns only when the pipe can no longer be served
+    // safely; quit instead of running without (or with someone else's) pipe.
+    Stop();
+  });
 
   CMessageLoop theLoop;
   _Module.AddMessageLoop(&theLoop);
@@ -405,18 +429,95 @@ void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
 PipeServer::PipeServer(std::wstring&& pn_cmd, SECURITY_ATTRIBUTES* s)
     : PipeChannel(std::move(pn_cmd), s) {}
 
-void PipeServer::Listen(ServerHandler const& handler) {
-  for (;;) {
-    HANDLE pipe = INVALID_HANDLE_VALUE;
-    try {
-      boost::this_thread::interruption_point();
-      pipe = _ConnectServerPipe(pname);
-      boost::thread th(
-          [&handler, pipe, this] { _ProcessPipeThread(pipe, handler); });
-    } catch (DWORD ex) {
-      _FinalizePipe(pipe);
+void PipeServer::_Log(const wchar_t* what, DWORD err) {
+  std::wstring msg = L"KaokeServer: ";
+  msg += what;
+  msg += L" (error ";
+  msg += std::to_wstring(err);
+  msg += L")\n";
+  ::OutputDebugStringW(msg.c_str());
+}
+
+bool PipeServer::CreateFirstInstance() {
+  listening = _CreateServerPipe(true);
+  if (_Invalid(listening)) {
+    _Log(
+        L"cannot create the first instance of the IPC pipe; error 5 means "
+        L"another process already holds the name. Not serving.",
+        ::GetLastError());
+    return false;
+  }
+  // Created by us with our descriptor, so the owner must be us; check anyway.
+  if (!_PipeOwnerIsCurrentUser(listening)) {
+    _Log(L"the IPC pipe's owner is not this user. Not serving.",
+         ERROR_INVALID_OWNER);
+    ::CloseHandle(listening);
+    listening = INVALID_HANDLE_VALUE;
+    return false;
+  }
+  return true;
+}
+
+bool PipeServer::_NextInstance() {
+  HANDLE next = _CreateServerPipe(false);
+  if (_Invalid(next)) {
+    DWORD err = ::GetLastError();
+    if (err == ERROR_ACCESS_DENIED) {
+      _Log(L"another process holds the IPC pipe name. Stopping.", err);
+      return false;
     }
+    _Log(L"cannot create another IPC pipe instance; will retry", err);
+    return true;
+  }
+  // Instances share the security descriptor of the first one. If the name
+  // was ever free and someone else created it, this instance would be theirs.
+  if (!_PipeOwnerIsCurrentUser(next)) {
+    _Log(L"the IPC pipe's owner is not this user. Stopping.",
+         ERROR_INVALID_OWNER);
+    ::CloseHandle(next);
+    return false;
+  }
+  listening = next;
+  return true;
+}
+
+void PipeServer::Listen(ServerHandler const& handler) {
+  // Kaoke: `listening` starts as the instance from CreateFirstInstance().
+  // When a client connects, the next instance is created *before* the
+  // connected one is handed to its thread, so this server always holds an
+  // instance and the name never becomes free for another process to take.
+  // Later instances do not use FILE_FLAG_FIRST_PIPE_INSTANCE.
+  for (;;) {
     boost::this_thread::interruption_point();
+    if (_Invalid(listening)) {
+      // Only after a transient failure in _NextInstance.
+      if (!_NextInstance())
+        return;
+      if (_Invalid(listening)) {
+        ::Sleep(1000);
+        continue;
+      }
+    }
+    if (!::ConnectNamedPipe(listening, NULL)) {
+      DWORD err = ::GetLastError();
+      if (err != ERROR_PIPE_CONNECTED) {
+        // ERROR_NO_DATA: the client closed its end before we got here.
+        // Reset this instance (it keeps holding the name) and wait again.
+        ::DisconnectNamedPipe(listening);
+        if (err != ERROR_NO_DATA)
+          ::Sleep(100);  // unexpected; do not spin
+        continue;
+      }
+      // ERROR_PIPE_CONNECTED: the client connected before ConnectNamedPipe.
+    }
+    HANDLE pipe = listening;
+    listening = INVALID_HANDLE_VALUE;
+    if (!_NextInstance()) {
+      _FinalizePipe(pipe);
+      return;
+    }
+    boost::thread th(
+        [&handler, pipe, this] { _ProcessPipeThread(pipe, handler); });
   }
 }
 

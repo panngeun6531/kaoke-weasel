@@ -1,75 +1,55 @@
 #include "stdafx.h"
 #include "SecurityAttribute.h"
+#include <WeaselIPC.h>
 #include <Sddl.h>
+#include <string>
+#include <vector>
 
-#ifndef SDDL_ALL_APP_PACKAGES
-#define SDDL_ALL_APP_PACKAGES TEXT("AC")
-#endif
-
-#define LOW_INTEGRITY_SDDL_SACL \
-  SDDL_SACL                     \
-  SDDL_DELIMINATOR              \
-  SDDL_ACE_BEGIN                \
-  SDDL_MANDATORY_LABEL          \
-  SDDL_SEPERATOR                \
-  SDDL_SEPERATOR                \
-  SDDL_NO_WRITE_UP              \
-  SDDL_SEPERATOR                \
-  SDDL_SEPERATOR                \
-  SDDL_SEPERATOR                \
-  SDDL_ML_LOW                   \
-  SDDL_ACE_END
-
-#define LOCAL_SYSTEM_FILE_ACCESS \
-  SDDL_ACE_BEGIN                 \
-  SDDL_ACCESS_ALLOWED            \
-  SDDL_SEPERATOR                 \
-  SDDL_SEPERATOR                 \
-  SDDL_FILE_ALL                  \
-  SDDL_SEPERATOR                 \
-  SDDL_SEPERATOR                 \
-  SDDL_SEPERATOR                 \
-  SDDL_LOCAL_SYSTEM              \
-  SDDL_ACE_END
-
-#define EVERYONE_FILE_ACCESS \
-  SDDL_ACE_BEGIN             \
-  SDDL_ACCESS_ALLOWED        \
-  SDDL_SEPERATOR             \
-  SDDL_SEPERATOR             \
-  SDDL_FILE_ALL              \
-  SDDL_SEPERATOR             \
-  SDDL_SEPERATOR             \
-  SDDL_SEPERATOR             \
-  SDDL_EVERYONE              \
-  SDDL_ACE_END
-
-#define ALL_APP_PACKAGES_FILE_ACCESS \
-  SDDL_ACE_BEGIN                     \
-  SDDL_ACCESS_ALLOWED                \
-  SDDL_SEPERATOR                     \
-  SDDL_SEPERATOR                     \
-  SDDL_FILE_ALL                      \
-  SDDL_SEPERATOR                     \
-  SDDL_SEPERATOR                     \
-  SDDL_SEPERATOR                     \
-  SDDL_ALL_APP_PACKAGES              \
-  SDDL_ACE_END
+#pragma comment(lib, "advapi32.lib")
 
 namespace weasel {
 
 void SecurityAttribute::_Init() {
-  // Privileges for UWP and IE protected mode
-  // https://stackoverflow.com/questions/39138674/accessing-named-pipe-servers-from-within-ie-epm-bho
-
-  ConvertStringSecurityDescriptorToSecurityDescriptor(
-      LOW_INTEGRITY_SDDL_SACL SDDL_DACL SDDL_DELIMINATOR
-          LOCAL_SYSTEM_FILE_ACCESS EVERYONE_FILE_ACCESS
-              ALL_APP_PACKAGES_FILE_ACCESS,
-      SDDL_REVISION_1, &pd, NULL);
   sa.nLength = sizeof(SECURITY_ATTRIBUTES);
+  sa.lpSecurityDescriptor = NULL;
+  // Kaoke: pipe handles are never inherited by child processes.
+  sa.bInheritHandle = FALSE;
+
+  // The user SID of this process's token. An elevated KaokeServer has the
+  // same user SID (only its groups and integrity level differ).
+  std::vector<BYTE> sid;
+  if (!GetCurrentUserAndSession(sid, NULL))
+    return;
+  std::wstring user = SidToString(sid.data());
+  if (user.empty())
+    return;
+
+  // O:  the owner is this user, also when elevated (the default owner of an
+  //     elevated process is BUILTIN\Administrators). Clients compare the
+  //     pipe's owner with their own user SID (PipeChannel.cpp).
+  // S:  low mandatory label, no write-up: low-integrity clients (IE
+  //     protected mode, UWP) may connect.
+  // D:  full access for SYSTEM and this user only (upstream also had
+  //     Everyone); AC (ALL APPLICATION PACKAGES) lets this user's AppContainer
+  //     apps through the AppContainer half of the access check. Other
+  //     accounts, and their AppContainer apps, match no ACE.
+  std::wstring sddl = L"O:" + user +
+                      L"S:(ML;;NW;;;LW)"
+                      L"D:(A;;FA;;;SY)(A;;FA;;;" +
+                      user + L")(A;;FA;;;AC)";
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+          sddl.c_str(), SDDL_REVISION_1, &pd, NULL)) {
+    pd = NULL;
+    return;
+  }
   sa.lpSecurityDescriptor = pd;
-  sa.bInheritHandle = TRUE;
+}
+
+SecurityAttribute::~SecurityAttribute() {
+  if (pd != NULL) {
+    LocalFree(pd);
+    pd = NULL;
+  }
 }
 
 SECURITY_ATTRIBUTES* SecurityAttribute::get_attr() {
