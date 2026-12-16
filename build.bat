@@ -196,9 +196,14 @@ cscript.exe render.js weasel.props %WEASEL_PROJECT_PROPERTIES%
 
 del msbuild*.log
 
+rem Kaoke: Windows SDK 10.0.26100 and later cannot target 32-bit ARM, so
+rem build ARM with an older SDK (override with WEASEL_ARM32_SDK in env.bat).
+rem Set outside the block below: variables in a block expand before it runs.
+if not defined WEASEL_ARM32_SDK set WEASEL_ARM32_SDK=10.0.22621.0
+
 if %build_arm64% == 1 (
 
-  msbuild.exe weasel.sln %build_option% /p:Configuration=%build_config% /p:Platform="ARM" /fl6
+  msbuild.exe weasel.sln %build_option% /p:Configuration=%build_config% /p:Platform="ARM" /p:WindowsTargetPlatformVersion=%WEASEL_ARM32_SDK% /fl6
   if errorlevel 1 goto error
   msbuild.exe weasel.sln %build_option% /p:Configuration=%build_config% /p:Platform="ARM64" /fl5
   if errorlevel 1 goto error
