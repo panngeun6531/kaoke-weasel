@@ -1,18 +1,30 @@
 #pragma once
 #include <ResponseParser.h>
 #include <functional>
+#include <sstream>
+#include <string>
 
 namespace weasel {
 
+// Kaoke (L4): the text comes from the server. Read it into `t` and report
+// whether that worked. No message box: this runs inside every app that uses
+// the IME, and a bad reply must not be able to pop up windows there.
 template <typename T>
-void TryDeserialize(boost::archive::text_wiarchive& ia, T& t) {
+bool TryDeserialize(std::wstring const& text, T& t) {
   try {
+    std::wstringstream ss(text);
+    boost::archive::text_wiarchive ia(ss);
     ia >> t;
-  } catch (const boost::archive::archive_exception& e) {
+    return true;
+  } catch (const std::exception& e) {
     const std::string msg =
-        std::string("boost::archive::archive_exception: ") + e.what();
-    MessageBoxA(NULL, msg.c_str(), "IPC exception", MB_OK | MB_ICONERROR);
+        std::string("Kaoke IPC: cannot read a server reply: ") + e.what() +
+        "\n";
+    ::OutputDebugStringA(msg.c_str());
+  } catch (...) {
+    ::OutputDebugStringA("Kaoke IPC: cannot read a server reply\n");
   }
+  return false;
 }
 class Deserializer {
  public:

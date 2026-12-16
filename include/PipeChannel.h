@@ -74,6 +74,10 @@ class PipeChannelBase {
   HANDLE hpipe;
 
   bool has_body;
+  /* Client (L4): bytes of reply body that the last Transact read into
+     `buffer`; 0 if it read none or failed. The reply parser never reads
+     further. */
+  size_t received;
   const size_t buff_size;
   std::unique_ptr<char[]> buffer;
   std::unique_ptr<Stream> write_stream;
@@ -130,6 +134,7 @@ class PipeChannel : public PipeChannelBase {
   /* Client: send `msg` (and the buffered body) and read the reply. Throws a
      DWORD error code if there is no server or the pipe fails. */
   _TyRes Transact(Msg& msg) {
+    received = 0;
     const ULONGLONG deadline = _Deadline();
     if (!_Ensure(deadline)) {
       ClearBufferStream();
@@ -164,9 +169,10 @@ class PipeChannel : public PipeChannelBase {
       return false;
     }
 
-    // Use whole buffer to receive data in client
-    return handler((LPWSTR)buffer.get(),
-                   (UINT)(buff_size * sizeof(char) / sizeof(wchar_t)));
+    // Kaoke (L4): only the reply body that was actually received (the rest
+    // of the buffer is zeroed, and may hold this client's own request).
+    const size_t len = received < buff_size ? received : buff_size;
+    return handler((LPWSTR)buffer.get(), (UINT)(len / sizeof(wchar_t)));
   }
 
  protected:

@@ -29,6 +29,7 @@ PipeChannelBase::PipeChannelBase(std::wstring&& pn_cmd,
       buffer(std::make_unique<char[]>(bs)),
       hpipe(INVALID_HANDLE_VALUE),
       has_body(false),
+      received(0),
       sa(s) {};
 
 PipeChannelBase::PipeChannelBase(PipeChannelBase&& r)
@@ -38,6 +39,7 @@ PipeChannelBase::PipeChannelBase(PipeChannelBase&& r)
       buffer(std::move(r.buffer)),
       hpipe(r.hpipe),
       has_body(r.has_body),
+      received(r.received),
       sa(r.sa) {
   // Kaoke: the handle moves; `r` must not close it too.
   r.hpipe = INVALID_HANDLE_VALUE;
@@ -152,7 +154,8 @@ void PipeChannelBase::_ClosePipe(HANDLE& p) {
 }
 
 void PipeChannelBase::_Receive(HANDLE pipe, LPVOID msg, size_t rec_len) {
-  _ReceiveMessage(pipe, msg, rec_len, buffer.get(), buff_size);
+  received = 0;
+  received = _ReceiveMessage(pipe, msg, rec_len, buffer.get(), buff_size);
   has_body = false;
 }
 

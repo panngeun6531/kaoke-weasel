@@ -7,6 +7,9 @@
 
 using namespace weasel;
 
+// Kaoke (L4): more candidates than any page shows; a reply with more is cut.
+static constexpr size_t kMaxCandidates = 100;
+
 // ContextUpdater
 
 Deserializer::Ptr ContextUpdater::Create(ResponseParser* pTarget) {
@@ -50,9 +53,11 @@ void ContextUpdater::_StoreText(Text& target,
   if (k.size() == 3) {
     // ctx.preedit.cursor
     if (k[2] == L"cursor") {
+      // "start,end,cursor": three fields (L4: upstream checked for two and
+      // then read vec[2], past the end of the vector).
       std::vector<std::wstring> vec;
       split(vec, value, L",");
-      if (vec.size() < 2)
+      if (vec.size() < 3)
         return;
 
       weasel::TextAttribute attr;
@@ -70,10 +75,26 @@ void ContextUpdater::_StoreText(Text& target,
 void ContextUpdater::_StoreCand(Deserializer::KeyType k,
                                 std::wstring const& value) {
   CandidateInfo& cinfo = m_pTarget->p_context->cinfo;
-  std::wstringstream ss(value);
-  boost::archive::text_wiarchive ia(ss);
-
-  TryDeserialize(ia, cinfo);
+  // Kaoke (L4): the candidate list comes from the server. Read it into a
+  // copy, then make it consistent before anything indexes it: the panel
+  // reads comments[i] and labels[i] for every candidate and uses
+  // `highlighted` as an index.
+  CandidateInfo loaded;
+  if (!TryDeserialize(value, loaded)) {
+    cinfo.clear();
+    cinfo.comments.clear();
+    return;
+  }
+  if (loaded.candies.size() > kMaxCandidates)
+    loaded.candies.resize(kMaxCandidates);
+  loaded.comments.resize(loaded.candies.size());
+  loaded.labels.resize(loaded.candies.size());
+  if (loaded.candies.empty() || loaded.highlighted < 0 ||
+      static_cast<size_t>(loaded.highlighted) >= loaded.candies.size())
+    loaded.highlighted = 0;
+  if (loaded.currentPage < 0)
+    loaded.currentPage = 0;
+  cinfo = std::move(loaded);
 
   for (auto& cand : cinfo.candies)
     cand.str = unescape_string(cand.str);
