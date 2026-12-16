@@ -1,2 +1,2 @@
 cd "%~dp0"
-KaokeServer.exe /q
+"%~dp0KaokeServer.exe" /q

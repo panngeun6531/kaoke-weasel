@@ -1,2 +1,2 @@
 cd "%~dp0"
-start "" KaokeServer.exe
+start "" "%~dp0KaokeServer.exe"
