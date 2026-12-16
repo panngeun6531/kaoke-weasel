@@ -58,8 +58,14 @@ bool PipeChannelBase::_Ensure() {
 
 HANDLE PipeChannelBase::_Connect(const wchar_t* name) {
   HANDLE pipe = INVALID_HANDLE_VALUE;
-  while (_Invalid(pipe = _TryConnect()))
+  // Kaoke: wait for a free instance for about 5 s at most, not forever, so a
+  // pipe that stays busy (e.g. a name squatted while KaokeServer is not
+  // running) cannot hang the app that loaded the IME.
+  for (int tries = 0; _Invalid(pipe = _TryConnect()); ++tries) {
+    if (tries >= 10)
+      _ThrowCode(static_cast<DWORD>(ERROR_PIPE_BUSY));
     ::WaitNamedPipe(name, 500);
+  }
   DWORD mode = PIPE_READMODE_MESSAGE;
   if (!SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) {
     DWORD err = ::GetLastError();
