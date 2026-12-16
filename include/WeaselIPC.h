@@ -207,6 +207,45 @@ inline bool GetCurrentUserAndSession(std::vector<BYTE>& sid, DWORD* session) {
   return ok;
 }
 
+// Kaoke: whether `token` (opened with TOKEN_QUERY) is sandboxed, i.e. an
+// AppContainer token or below Medium integrity. 1: sandboxed, 0: not
+// (Medium or higher, not an AppContainer), -1: cannot tell.
+inline int TokenSandboxState(HANDLE token) {
+  DWORD len = 0;
+  DWORD app_container = 0;
+  if (!::GetTokenInformation(token, TokenIsAppContainer, &app_container,
+                             sizeof(app_container), &len))
+    return -1;
+  if (app_container != 0)
+    return 1;
+  len = 0;
+  ::GetTokenInformation(token, TokenIntegrityLevel, NULL, 0, &len);
+  if (len == 0)
+    return -1;
+  std::vector<BYTE> info(len);
+  if (!::GetTokenInformation(token, TokenIntegrityLevel, info.data(), len,
+                             &len))
+    return -1;
+  PSID label = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(info.data())->Label.Sid;
+  if (label == NULL || !::IsValidSid(label))
+    return -1;
+  UCHAR count = *::GetSidSubAuthorityCount(label);
+  if (count == 0)
+    return -1;
+  DWORD rid = *::GetSidSubAuthority(label, count - 1);
+  return rid < SECURITY_MANDATORY_MEDIUM_RID ? 1 : 0;
+}
+
+// TokenSandboxState of this process's own token.
+inline int CurrentProcessSandboxState() {
+  HANDLE token = NULL;
+  if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
+    return -1;
+  const int state = TokenSandboxState(token);
+  ::CloseHandle(token);
+  return state;
+}
+
 // "S-1-5-21-..." for `sid`, or "" on failure.
 inline std::wstring SidToString(PSID sid) {
   LPWSTR str = NULL;

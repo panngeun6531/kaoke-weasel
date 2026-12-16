@@ -40,6 +40,10 @@ class PipeServer : public PipeChannel<DWORD, PipeMessage> {
      with zeros to the whole buffer, as the client expects. Returns the
      number of bytes to write. */
   size_t _BuildReply(char* reply, DWORD result, PipeConnection const& conn);
+  /* Kaoke (M2): true only if the client of `pipe` is Medium integrity or
+     higher and not an AppContainer. Call after a message has been read
+     (impersonation needs that). False if its token cannot be read. */
+  static bool _ClientMayControl(HANDLE pipe);
   /* Create the next (not first) instance into `listening`. False if the
      server must stop; true otherwise, with `listening` still invalid after a
      transient error. */
@@ -471,15 +475,18 @@ bool ServerImpl::_Allowed(PipeConnection const& conn,
       // The session id comes from the client: it must be one of its own.
       return _Owns(conn, msg.lParam);
     case WEASEL_IPC_TRAY_COMMAND:
-      // lParam names the session that ENABLE/DISABLE_ASCII applies to; 0
-      // means the active session (or all, with global_ascii).
+      // lParam names the session that ENABLE/DISABLE_ASCII applies to; any
+      // client may switch its own session. 0 means the active session (or
+      // all, with global_ascii), which is a control command like the others.
       if (msg.lParam != 0 && _IsAsciiCommand(msg.wParam))
         return _Owns(conn, msg.lParam);
-      return true;
+      return conn.may_control;
     case WEASEL_IPC_SHUTDOWN_SERVER:
     case WEASEL_IPC_START_MAINTENANCE:
     case WEASEL_IPC_END_MAINTENANCE:
-      return true;
+      // Kaoke (M2): not from AppContainer or low-integrity clients, nor
+      // from a client whose token could not be read.
+      return conn.may_control;
     default:
       return false;
   }
@@ -655,6 +662,27 @@ void PipeServer::Listen(ServerHandler const& handler,
   }
 }
 
+bool PipeServer::_ClientMayControl(HANDLE pipe) {
+  // The client's token as the pipe captured it when the client connected
+  // (identification level is enough to read it). Not the client process by
+  // PID: that can be reused, and a medium server cannot open an elevated
+  // process's token.
+  if (!::ImpersonateNamedPipeClient(pipe))
+    return false;
+  HANDLE token = NULL;
+  const BOOL opened =
+      ::OpenThreadToken(::GetCurrentThread(), TOKEN_QUERY, TRUE, &token);
+  if (!::RevertToSelf()) {
+    // Never go on running as the client.
+    ::TerminateProcess(::GetCurrentProcess(), ERROR_CANNOT_IMPERSONATE);
+  }
+  if (!opened || token == NULL)
+    return false;
+  const bool may = TokenSandboxState(token) == 0;
+  ::CloseHandle(token);
+  return may;
+}
+
 size_t PipeServer::_BuildReply(char* reply,
                                DWORD result,
                                PipeConnection const& conn) {
@@ -675,6 +703,7 @@ void PipeServer::_ProcessPipeThread(HANDLE pipe,
                                     DisconnectHandler const& on_disconnect) {
   PipeConnection conn;
   conn.id = id;
+  bool identified = false;
   try {
     // This connection's own buffers (M1).
     std::unique_ptr<char[]> request = std::make_unique<char[]>(buff_size);
@@ -682,6 +711,11 @@ void PipeServer::_ProcessPipeThread(HANDLE pipe,
     for (;;) {
       PipeMessage msg{};
       _ReceiveMessage(pipe, &msg, sizeof(msg), request.get(), buff_size);
+      if (!identified) {
+        // Once per connection, after its first message (M2).
+        conn.may_control = _ClientMayControl(pipe);
+        identified = true;
+      }
       conn.body = reinterpret_cast<const wchar_t*>(request.get());
       conn.body_chars = buff_size / sizeof(wchar_t);
       conn.reply.clear();
