@@ -232,6 +232,44 @@ void WeaselTSF::_Reconnect() {
   }
 }
 
+static DWORD WINAPI StartServiceThread(LPVOID param) {
+  std::wstring* dir = static_cast<std::wstring*>(param);
+  try {
+    ShellExecuteW(NULL, L"open", (*dir + L"\\start_service.bat").c_str(), NULL,
+                  dir->c_str(), SW_HIDE);
+  } catch (...) {
+  }
+  delete dir;
+  // Drops the reference LaunchStartServiceAsync took, after leaving our code.
+  ::FreeLibraryAndExitThread(g_hInst, 0);
+  return 0;
+}
+
+void LaunchStartServiceAsync(const std::wstring& dir) noexcept {
+  if (dir.empty())
+    return;
+  std::wstring* arg = nullptr;
+  try {
+    arg = new std::wstring(dir);
+  } catch (...) {
+    return;
+  }
+  HMODULE self = NULL;
+  if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                            reinterpret_cast<LPCWSTR>(&StartServiceThread),
+                            &self)) {
+    delete arg;
+    return;
+  }
+  HANDLE thread = ::CreateThread(NULL, 0, StartServiceThread, arg, 0, NULL);
+  if (thread == NULL) {
+    ::FreeLibrary(self);
+    delete arg;
+    return;
+  }
+  ::CloseHandle(thread);  // nothing waits for it
+}
+
 static unsigned int retry = 0;
 
 bool WeaselTSF::_EnsureServerConnected() {
@@ -240,20 +278,18 @@ bool WeaselTSF::_EnsureServerConnected() {
     retry++;
     if (retry >= 6) {
       HANDLE hMutex = CreateMutex(NULL, TRUE, L"KaokeTypingDeployerExclusiveMutex");
-      if (!m_client.Echo() && GetLastError() != ERROR_ALREADY_EXISTS) {
-        std::wstring dir = _GetRootDir();
-        std::thread th([dir, this]() {
-          ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
-                        NULL, dir.c_str(), SW_HIDE);
-          // wait 500ms, then reconnect
-          std::this_thread::sleep_for(std::chrono::milliseconds(500));
-          _Reconnect();
-        });
-        th.detach();
-      }
+      // Read right away: Echo() below changes the last error.
+      const bool deployer_running = ::GetLastError() == ERROR_ALREADY_EXISTS;
       if (hMutex) {
         CloseHandle(hMutex);
       }
+      // Kaoke (FIELD-2): upstream's worker thread called _Reconnect() on
+      // `this` 500 ms later, i.e. closed and replaced m_client's pipe handle
+      // while this thread might be using it, and touched `this` after the
+      // TSF could have released it. Only the TSF thread touches m_client:
+      // the next key press reconnects here.
+      if (!deployer_running && !m_client.Echo())
+        LaunchStartServiceAsync(_GetRootDir());
       retry = 0;
     }
     return (m_client.Echo() != 0);

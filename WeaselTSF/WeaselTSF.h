@@ -8,6 +8,12 @@ class CCandidateList;
 class CLangBarItemButton;
 class CCompartmentEventSink;
 
+// Kaoke: run `<dir>\start_service.bat` on a short-lived worker thread. The
+// worker touches no WeaselTSF object and no IPC handle (they belong to the
+// TSF thread), and holds a reference on this DLL until it has left the DLL's
+// code. Never throws.
+void LaunchStartServiceAsync(const std::wstring& dir) noexcept;
+
 class WeaselTSF : public ITfTextInputProcessorEx,
                   public ITfThreadMgrEventSink,
                   public ITfTextEditSink,
