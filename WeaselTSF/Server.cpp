@@ -119,8 +119,9 @@ STDAPI DllRegisterServer() try {
 STDAPI DllUnregisterServer() try {
   UnregisterProfiles();
   UnregisterCategories();
-  UnregisterServer();
-  return S_OK;
+  // Kaoke (FIELD-3): report a failure, so regsvr32 /u (and KaokeSetup /u)
+  // can tell that our keys are still there.
+  return UnregisterServer() ? S_OK : E_FAIL;
 } catch (...) {
   return E_FAIL;
 }

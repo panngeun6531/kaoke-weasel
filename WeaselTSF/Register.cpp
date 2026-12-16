@@ -7,7 +7,10 @@
 #define CLSID_STRLEN 38  // strlen("{xxxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxx}")
 
 static const char c_szInfoKeyPrefix[] = "CLSID\\";
-static const char c_szTipKeyPrefix[] = "Software\\Microsft\\CTF\\TIP\\";
+// Kaoke (FIELD-3): upstream had "Software\\Microsft\\..." (sic) under
+// HKEY_CLASSES_ROOT, so UnregisterServer never deleted the TIP key and an
+// uninstall left HKLM\SOFTWARE\Microsoft\CTF\TIP\{CLSID} behind.
+static const char c_szTipKeyPrefix[] = "SOFTWARE\\Microsoft\\CTF\\TIP\\";
 static const char c_szInProcSvr32[] = "InprocServer32";
 static const char c_szModelName[] = "ThreadingModel";
 
@@ -265,19 +268,22 @@ BOOL RegisterServer() {
   return fRet;
 }
 
-void UnregisterServer() {
+BOOL UnregisterServer() {
   char achIMEKey[ARRAYSIZE(c_szInfoKeyPrefix) + CLSID_STRLEN];
   if (!CLSIDToStringA(c_clsidTextService,
                       achIMEKey + ARRAYSIZE(c_szInfoKeyPrefix) - 1))
-    return;
+    return FALSE;
   memcpy(achIMEKey, c_szInfoKeyPrefix, sizeof(c_szInfoKeyPrefix) - 1);
-  RecurseDeleteKeyA(HKEY_CLASSES_ROOT, achIMEKey);
+  BOOL ok = RecurseDeleteKeyA(HKEY_CLASSES_ROOT, achIMEKey) == ERROR_SUCCESS;
 
-  // On Windows 8, we need to manually delete the registry key for our TIP
+  // TSF's UnregisterProfile/UnregisterCategory leave the TIP key and its
+  // empty subkeys behind, so delete HKLM\...\CTF\TIP\{CLSID} itself (one
+  // key shared by the 32- and 64-bit registry views). Our CLSID only.
   char tipKey[ARRAYSIZE(c_szTipKeyPrefix) + CLSID_STRLEN];
   if (!CLSIDToStringA(c_clsidTextService,
                       tipKey + ARRAYSIZE(c_szTipKeyPrefix) - 1))
-    return;
+    return FALSE;
   memcpy(tipKey, c_szTipKeyPrefix, sizeof(c_szTipKeyPrefix) - 1);
-  RecurseDeleteKeyA(HKEY_CLASSES_ROOT, tipKey);
+  ok &= RecurseDeleteKeyA(HKEY_LOCAL_MACHINE, tipKey) == ERROR_SUCCESS;
+  return ok;
 }
