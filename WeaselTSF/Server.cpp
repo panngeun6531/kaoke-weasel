@@ -77,7 +77,8 @@ STDAPI CClassFactory::LockServer(BOOL fLock) {
 static CClassFactory* g_classFactory = NULL;
 
 static void BuildGlobalObjects() {
-  g_classFactory = new CClassFactory();
+  // nothrow: this runs inside g_cs, which a throw would leave held.
+  g_classFactory = new (std::nothrow) CClassFactory();
 }
 
 STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppvObject) try {
@@ -86,6 +87,10 @@ STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppvObject) try {
     if (g_classFactory == NULL)
       BuildGlobalObjects();
     LeaveCriticalSection(&g_cs);
+  }
+  if (g_classFactory == NULL) {
+    *ppvObject = NULL;
+    return E_OUTOFMEMORY;
   }
   if (IsEqualIID(riid, IID_IClassFactory) || IsEqualIID(riid, IID_IUnknown)) {
     *ppvObject = g_classFactory;
