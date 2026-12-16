@@ -450,11 +450,22 @@ int install(bool silent) {
   if (kaoke::ProcessAccount() == kaoke::Account::kDesktopUser)
     in_list = kaoke::RegisterLanguageListOnce();
 
-  // https://learn.microsoft.com/zh-cn/windows/win32/wer/collecting-user-mode-dumps
-  const std::wstring dmpPathW = WeaselLogPath().wstring();
-  // DumpFolder
-  SetRegKeyValue(HKEY_LOCAL_MACHINE, WEASEL_WER_KEY, L"DumpFolder",
-                 dmpPathW.c_str(), REG_SZ, true);
+  // https://learn.microsoft.com/windows/win32/wer/collecting-user-mode-dumps
+  // Kaoke (L2): no DumpFolder. This key is machine-wide, and upstream set it
+  // to the installing account's %TEMP%\rime.kaoke (C:\Windows\Temp\rime.kaoke
+  // when installed as SYSTEM, a folder any local user can create first), so
+  // every user's KaokeServer.exe dumps went to one folder another user could
+  // own. Without the value, WER uses its per-user default
+  // %LOCALAPPDATA%\CrashDumps. Remove a value left by an earlier install.
+  {
+    HKEY wer = NULL;
+    const REGSAM view = is_wow64() ? KEY_WOW64_64KEY : 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, WEASEL_WER_KEY, 0,
+                      KEY_SET_VALUE | view, &wer) == ERROR_SUCCESS) {
+      RegDeleteValueW(wer, L"DumpFolder");
+      RegCloseKey(wer);
+    }
+  }
   // dump type 0
   SetRegKeyValue(HKEY_LOCAL_MACHINE, WEASEL_WER_KEY, L"DumpType", 0, REG_DWORD,
                  true);
