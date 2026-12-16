@@ -33,7 +33,22 @@ static const GUID c_guidProfile = {
   L"SOFTWARE\\Microsoft\\Windows\\Windows Error " \
   L"Reporting\\LocalDumps\\KaokeServer.exe"
 
+// Kaoke (FIELD-3): copy_file/delete_file rename a DLL that is in use to
+// <file>.old.<n> and delete that at the next restart. Remove such leftovers
+// of earlier installs now where possible, else at the next restart. `file` is
+// always one of our own DLL paths, so only our own names are touched.
+static void remove_old_copies(const std::wstring& file) {
+  for (int i = 0; i < 10; ++i) {
+    std::wstring old = file + L".old." + std::to_wstring(i);
+    if (GetFileAttributesW(old.c_str()) == INVALID_FILE_ATTRIBUTES)
+      continue;
+    if (!DeleteFileW(old.c_str()))
+      MoveFileExW(old.c_str(), NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
+  }
+}
+
 BOOL copy_file(const std::wstring& src, const std::wstring& dest) {
+  remove_old_copies(dest);
   BOOL ret = CopyFile(src.c_str(), dest.c_str(), FALSE);
   if (!ret) {
     for (int i = 0; i < 10; ++i) {
@@ -48,18 +63,24 @@ BOOL copy_file(const std::wstring& src, const std::wstring& dest) {
   return ret;
 }
 
+// TRUE if `file` is gone, renamed away, or will be deleted at the next
+// restart.
 BOOL delete_file(const std::wstring& file) {
-  BOOL ret = DeleteFile(file.c_str());
-  if (!ret) {
-    for (int i = 0; i < 10; ++i) {
-      std::wstring old = file + L".old." + std::to_wstring(i);
-      if (MoveFileEx(file.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        MoveFileEx(old.c_str(), NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
-        return TRUE;
-      }
+  remove_old_copies(file);
+  if (DeleteFile(file.c_str()))
+    return TRUE;
+  const DWORD err = GetLastError();
+  if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+    return TRUE;
+  for (int i = 0; i < 10; ++i) {
+    std::wstring old = file + L".old." + std::to_wstring(i);
+    if (MoveFileEx(file.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+      MoveFileEx(old.c_str(), NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
+      return TRUE;
     }
   }
-  return ret;
+  // Kaoke: not even a rename worked: delete it at the next restart.
+  return MoveFileEx(file.c_str(), NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
 }
 
 typedef BOOL(WINAPI* PISWOW64P2)(HANDLE, USHORT*, USHORT*);
@@ -226,10 +247,14 @@ int uninstall_ime_file(const std::wstring& ext,
   GetSystemDirectoryW(path, _countof(path));
   std::wstring imePath(path);
   imePath += L"\\kaoke" + ext;
+  // KaokeSetup is 32-bit: on 64-bit Windows this is the SysWOW64 copy (the
+  // 32-bit DLL), elsewhere the only one. The files are removed (or left to
+  // the next restart) even if unregistering fails; uninstall() then deletes
+  // our registry keys directly.
   retval += func(imePath, false, false, false, silent);
-  delete_file(imePath);
+  if (!delete_file(imePath))
+    retval += 1;
   if (is_wow64()) {
-    retval += func(imePath, false, true, false, silent);
     PVOID OldValue = NULL;
     if (Wow64DisableWow64FsRedirection(&OldValue) == FALSE) {
       MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRCANCELFSREDIRECT,
@@ -237,24 +262,37 @@ int uninstall_ime_file(const std::wstring& ext,
       return 1;
     }
 
+    // Kaoke (FIELD-3): unregister the native DLL with redirection off, as
+    // install_ime_file registers it: the native regsvr32 on the real
+    // System32\kaoke.dll, before any of its files are deleted (on ARM64 it
+    // redirects to kaokeARM64.dll / kaokex64.dll). Upstream made this call
+    // before turning redirection off, so the 32-bit regsvr32 tried the
+    // SysWOW64 copy deleted just above, failed silently, and the 64-bit
+    // CLSID and TIP registration stayed behind.
+    retval += func(imePath, false, true, false, silent);
+
     if (is_arm64_machine()) {
       WCHAR sysarm32[MAX_PATH];
       if (get_wow_arm32_system_dir(sysarm32, _countof(sysarm32)) > 0) {
         std::wstring imePathARM32 = std::wstring(sysarm32) + L"\\kaoke" + ext;
         retval += func(imePathARM32, false, true, true, silent);
-        delete_file(imePathARM32);
+        if (!delete_file(imePathARM32))
+          retval += 1;
       }
 
       std::wstring imePathX64 = imePath;
       ireplace_last(imePathX64, ext, L"x64" + ext);
-      delete_file(imePathX64);
+      if (!delete_file(imePathX64))
+        retval += 1;
 
       std::wstring imePathARM64 = imePath;
       ireplace_last(imePathARM64, ext, L"ARM64" + ext);
-      delete_file(imePathARM64);
+      if (!delete_file(imePathARM64))
+        retval += 1;
     }
 
-    delete_file(imePath);
+    if (!delete_file(imePath))
+      retval += 1;
     if (Wow64RevertWow64FsRedirection(OldValue) == FALSE) {
       MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRRECOVERFSREDIRECT,
                             IDS_STR_UNINSTALL_FAILED, MB_ICONERROR | MB_OK);
@@ -334,9 +372,10 @@ int register_text_service(const std::wstring& tsf_path,
   }
   // Kaoke: regsvr32's exit code was ignored, so a failed DllRegisterServer
   // (which unregisters the text service again) still looked like a working
-  // install. A failed registration is an install failure. (Unregistering
-  // keeps ignoring it: the file may already be gone.)
-  if (!started || (register_ime && exit_code != 0)) {
+  // install. A failed registration is an install failure; a failed
+  // unregistration makes KaokeSetup /u fail (FIELD-3), after uninstall() has
+  // deleted our keys directly.
+  if (!started || exit_code != 0) {
     WCHAR msg[512];
     CString str;
     str.LoadStringW(IDS_STR_ERRREGTSF);
@@ -442,6 +481,44 @@ int install(bool silent) {
   return 0;
 }
 
+// Kaoke (FIELD-3): delete one of our own keys, `path` under HKLM, in the
+// registry view `view`. TRUE if it is gone (or was never there).
+static bool delete_own_hklm_key(const std::wstring& path, REGSAM view) {
+  HKEY key = NULL;
+  LSTATUS st = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.c_str(), 0,
+                             DELETE | KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE |
+                                 KEY_SET_VALUE | view,
+                             &key);
+  if (st == ERROR_FILE_NOT_FOUND)
+    return true;
+  if (st != ERROR_SUCCESS)
+    return false;
+  st = RegDeleteTreeW(key, NULL);  // its values and subkeys
+  RegCloseKey(key);
+  if (st != ERROR_SUCCESS)
+    return false;
+  st = RegDeleteKeyExW(HKEY_LOCAL_MACHINE, path.c_str(), view, 0);
+  return st == ERROR_SUCCESS || st == ERROR_FILE_NOT_FOUND;
+}
+
+// Kaoke (FIELD-3): the fallback when DllUnregisterServer did not run or did
+// not finish (e.g. a DLL already gone): delete exactly our CLSID key and our
+// TIP key, in the 64- and 32-bit registry views, and nothing else.
+static bool remove_text_service_keys() {
+  WCHAR clsid[64];
+  if (StringFromGUID2(c_clsidTextService, clsid, _countof(clsid)) != 39)
+    return false;  // "{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}" + NUL
+  const std::wstring keys[] = {
+      std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + clsid,
+      std::wstring(L"SOFTWARE\\Microsoft\\CTF\\TIP\\") + clsid};
+  bool ok = true;
+  for (const auto& key : keys) {
+    ok = delete_own_hklm_key(key, KEY_WOW64_64KEY) && ok;
+    ok = delete_own_hklm_key(key, KEY_WOW64_32KEY) && ok;
+  }
+  return ok;
+}
+
 int uninstall(bool silent) {
   // 注销输入法
   int retval = 0;
@@ -451,6 +528,10 @@ int uninstall(bool silent) {
   kaoke::InstallLayoutOrTip(KAOKE_ILOT_UNINSTALL);
 
   retval += uninstall_ime_file(L".dll", silent, &register_text_service);
+  // Always: TSF's own unregistration leaves the TIP key behind, and a failed
+  // regsvr32 /u leaves everything.
+  if (!remove_text_service_keys())
+    retval += 1;
 
   // 清除注册信息
   RegDeleteKey(HKEY_LOCAL_MACHINE, WEASEL_REG_KEY);
