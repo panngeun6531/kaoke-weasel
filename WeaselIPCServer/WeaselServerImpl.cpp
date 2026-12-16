@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "WeaselServerImpl.h"
 #include <mutex>
+#include <vector>
 #include <Windows.h>
 #include <resource.h>
 #include <WeaselUtility.h>
@@ -209,6 +210,7 @@ int ServerImpl::Run() {
   };
   m_on_disconnect = [this](PipeConnection& conn) {
     std::lock_guard guard(g_api_mutex);
+    _DropConnection(conn);
   };
   pipeThread = std::make_unique<boost::thread>([this]() {
     channel->Listen(m_listener, m_on_disconnect);
@@ -224,6 +226,8 @@ int ServerImpl::Run() {
   return nRet;
 }
 
+// Kaoke (H1): only reached for a session of the asking connection (see
+// _Allowed), so ECHO tells nothing about other connections' sessions.
 DWORD ServerImpl::OnEcho(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam) {
   if (!m_pRequestHandler)
     return 0;
@@ -235,11 +239,32 @@ DWORD ServerImpl::OnStartSession(WEASEL_IPC_COMMAND uMsg,
                                  DWORD lParam) {
   if (!m_pRequestHandler || !m_conn || !m_conn->body)
     return 0;
+  // Kaoke (H1): forget this connection's sessions that no longer exist
+  // (ended by maintenance, for example), then refuse a connection that
+  // already holds kMaxSessionsPerConnection live sessions.
+  size_t live = 0;
+  for (auto it = m_session_owner.begin(); it != m_session_owner.end();) {
+    if (it->second == m_conn->id &&
+        m_pRequestHandler->FindSession(it->first) != it->first) {
+      it = m_session_owner.erase(it);
+      continue;
+    }
+    if (it->second == m_conn->id)
+      ++live;
+    ++it;
+  }
+  if (live >= kMaxSessionsPerConnection)
+    return 0;
   // The body of this connection's request (M1), not a shared buffer. It is
   // zero padded and longer than the WEASEL_IPC_BUFFER_LENGTH characters that
   // _ReadClientInfo reads at most.
-  return m_pRequestHandler->AddSession(const_cast<LPWSTR>(m_conn->body),
-                                       _ReplyWriter());
+  const DWORD ipc_id = m_pRequestHandler->AddSession(
+      const_cast<LPWSTR>(m_conn->body), _ReplyWriter());
+  // The new session belongs to this connection only. An id that an earlier
+  // connection still listed (its session is gone) now belongs to this one.
+  if (ipc_id != 0)
+    m_session_owner[ipc_id] = m_conn->id;
+  return ipc_id;
 }
 
 DWORD ServerImpl::OnEndSession(WEASEL_IPC_COMMAND uMsg,
@@ -247,6 +272,7 @@ DWORD ServerImpl::OnEndSession(WEASEL_IPC_COMMAND uMsg,
                                DWORD lParam) {
   if (!m_pRequestHandler)
     return 0;
+  m_session_owner.erase(lParam);
   return m_pRequestHandler->RemoveSession(lParam);
 }
 
@@ -413,9 +439,75 @@ RequestHandler::EatLine ServerImpl::_ReplyWriter() {
   };
 }
 
+static bool _IsAsciiCommand(DWORD wParam) {
+  const UINT id = LOWORD(wParam);
+  return id == ID_WEASELTRAY_ENABLE_ASCII || id == ID_WEASELTRAY_DISABLE_ASCII;
+}
+
+bool ServerImpl::_Owns(PipeConnection const& conn, DWORD ipc_id) const {
+  if (ipc_id == 0)
+    return false;
+  auto it = m_session_owner.find(ipc_id);
+  return it != m_session_owner.end() && it->second == conn.id;
+}
+
+bool ServerImpl::_Allowed(PipeConnection const& conn,
+                          PipeMessage const& msg) const {
+  switch (msg.Msg) {
+    case WEASEL_IPC_START_SESSION:
+      // Creates a session that belongs to `conn`.
+      return true;
+    case WEASEL_IPC_ECHO:
+    case WEASEL_IPC_END_SESSION:
+    case WEASEL_IPC_PROCESS_KEY_EVENT:
+    case WEASEL_IPC_FOCUS_IN:
+    case WEASEL_IPC_FOCUS_OUT:
+    case WEASEL_IPC_UPDATE_INPUT_POS:
+    case WEASEL_IPC_COMMIT_COMPOSITION:
+    case WEASEL_IPC_CLEAR_COMPOSITION:
+    case WEASEL_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE:
+    case WEASEL_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE:
+    case WEASEL_IPC_CHANGE_PAGE:
+      // The session id comes from the client: it must be one of its own.
+      return _Owns(conn, msg.lParam);
+    case WEASEL_IPC_TRAY_COMMAND:
+      // lParam names the session that ENABLE/DISABLE_ASCII applies to; 0
+      // means the active session (or all, with global_ascii).
+      if (msg.lParam != 0 && _IsAsciiCommand(msg.wParam))
+        return _Owns(conn, msg.lParam);
+      return true;
+    case WEASEL_IPC_SHUTDOWN_SERVER:
+    case WEASEL_IPC_START_MAINTENANCE:
+    case WEASEL_IPC_END_MAINTENANCE:
+      return true;
+    default:
+      return false;
+  }
+}
+
+void ServerImpl::_DropConnection(PipeConnection const& conn) {
+  std::vector<DWORD> ids;
+  for (auto it = m_session_owner.begin(); it != m_session_owner.end();) {
+    if (it->second == conn.id) {
+      ids.push_back(it->first);
+      it = m_session_owner.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if (!m_pRequestHandler)
+    return;
+  for (DWORD ipc_id : ids)
+    m_pRequestHandler->RemoveSession(ipc_id);
+}
+
 DWORD ServerImpl::HandlePipeMessage(PipeConnection& conn,
                                     PipeMessage const& pipe_msg) {
   DWORD result = 0;
+  // Kaoke (H1): a refused request gets 0 and no reply body, and nothing is
+  // looked up or created for the session id it named.
+  if (!_Allowed(conn, pipe_msg))
+    return 0;
   m_conn = &conn;
 
   MAP_PIPE_MSG_HANDLE(pipe_msg.Msg, pipe_msg.wParam, pipe_msg.lParam)

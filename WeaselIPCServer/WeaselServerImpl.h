@@ -107,6 +107,20 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
   DWORD HandlePipeMessage(PipeConnection& conn, PipeMessage const& pipe_msg);
   /* EatLine that appends to the reply of the request being handled. */
   RequestHandler::EatLine _ReplyWriter();
+  /* Kaoke (H1): whether `conn` may make this request. Session requests
+     must name a session that `conn` created. Under g_api_mutex. */
+  bool _Allowed(PipeConnection const& conn, PipeMessage const& msg) const;
+  /* True if `ipc_id` is a session created on `conn`. */
+  bool _Owns(PipeConnection const& conn, DWORD ipc_id) const;
+  /* Ends the sessions of a connection that has gone away. */
+  void _DropConnection(PipeConnection const& conn);
+
+  /* Kaoke (H1): which connection created each session (ipc id ->
+     PipeConnection::id). Under g_api_mutex. */
+  std::map<DWORD, ULONGLONG> m_session_owner;
+  /* A client has one session at a time; a few more allow for sessions that
+     were dropped (e.g. by maintenance) and not yet ended. */
+  static constexpr size_t kMaxSessionsPerConnection = 8;
 
   /* The connection whose request is being handled (under g_api_mutex). */
   PipeConnection* m_conn = nullptr;

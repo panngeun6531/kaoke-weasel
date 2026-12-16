@@ -11,6 +11,9 @@
 #include <map>
 #include <regex>
 #include <rime_api.h>
+#include <bcrypt.h>
+
+#pragma comment(lib, "bcrypt.lib")
 
 #define TRANSPARENT_COLOR 0x00000000
 #define ARGB2ABGR(value)                                 \
@@ -31,10 +34,28 @@ typedef enum { COLOR_ABGR = 0, COLOR_ARGB, COLOR_RGBA } ColorFormat;
 using namespace weasel;
 
 static RimeApi* rime_api;
-WeaselSessionId _GenerateNewWeaselSessionId(SessionStatusMap sm, DWORD pid) {
-  if (sm.empty())
-    return (WeaselSessionId)(pid + 1);
-  return (WeaselSessionId)(sm.rbegin()->first + 1);
+
+// Kaoke (H1): session ids are random, not upstream's server PID + 1, + 2, ...
+// The pipe server also binds each id to the connection that created it
+// (WeaselServerImpl.cpp), so a guessed id is refused anyway; random ids
+// only remove the PID oracle and the wrap-around at 0xFFFFFFFF.
+WeaselSessionId RimeWithWeaselHandler::_NewSessionId() const {
+  for (int attempt = 0; attempt < 16; ++attempt) {
+    WeaselSessionId id = 0;
+    if (!BCRYPT_SUCCESS(::BCryptGenRandom(NULL, reinterpret_cast<PUCHAR>(&id),
+                                          sizeof(id),
+                                          BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+      return 0;
+    if (id != 0 &&
+        m_session_status_map.find(id) == m_session_status_map.end())
+      return id;
+  }
+  return 0;
+}
+
+void RimeWithWeaselHandler::_ClearSessions() {
+  m_session_status_map.clear();
+  m_no_session = SessionStatus();
 }
 
 int expand_ibus_modifier(int m) {
@@ -85,21 +106,12 @@ RimeWithWeaselHandler::RimeWithWeaselHandler(UI* ui)
       _UpdateUICallback(NULL) {
   rime_api = rime_get_api();
   assert(rime_api);
-  m_pid = GetCurrentProcessId();
-  uint16_t msbit = 0;
-  for (auto i = 31; i >= 0; i--) {
-    if (m_pid & (1 << i)) {
-      msbit = i;
-      break;
-    }
-  }
-  m_pid = (m_pid << (31 - msbit));
   _Setup();
 }
 
 RimeWithWeaselHandler::~RimeWithWeaselHandler() {
   m_show_notifications.clear();
-  m_session_status_map.clear();
+  _ClearSessions();
   m_app_options.clear();
 }
 
@@ -191,13 +203,13 @@ void RimeWithWeaselHandler::Initialize() {
 void RimeWithWeaselHandler::Finalize() {
   m_active_session = 0;
   m_disabled = true;
-  m_session_status_map.clear();
+  _ClearSessions();
   LOG(INFO) << "Finalizing la rime.";
   rime_api->finalize();
 }
 
 DWORD RimeWithWeaselHandler::FindSession(WeaselSessionId ipc_id) {
-  if (m_disabled)
+  if (m_disabled || !has_session(ipc_id))
     return 0;
   Bool found = rime_api->find_session(to_session_id(ipc_id));
   DLOG(INFO) << "Find session: session_id = " << to_session_id(ipc_id)
@@ -212,6 +224,9 @@ DWORD RimeWithWeaselHandler::AddSession(LPWSTR buffer, EatLine eat) {
     if (m_disabled)
       return 0;
   }
+  const WeaselSessionId ipc_id = _NewSessionId();
+  if (ipc_id == 0)
+    return 0;
   RimeSessionId session_id = (RimeSessionId)rime_api->create_session();
   if (m_global_ascii_mode) {
     for (const auto& pair : m_session_status_map) {
@@ -223,8 +238,6 @@ DWORD RimeWithWeaselHandler::AddSession(LPWSTR buffer, EatLine eat) {
     }
   }
 
-  WeaselSessionId ipc_id =
-      _GenerateNewWeaselSessionId(m_session_status_map, m_pid);
   DLOG(INFO) << "Add session: created session_id = " << session_id
              << ", ipc_id = " << ipc_id;
   SessionStatus& session_status = new_session_status(ipc_id);
@@ -257,15 +270,20 @@ DWORD RimeWithWeaselHandler::AddSession(LPWSTR buffer, EatLine eat) {
 }
 
 DWORD RimeWithWeaselHandler::RemoveSession(WeaselSessionId ipc_id) {
-  if (m_ui)
+  // Kaoke (H1): sessions are also ended when their connection goes away
+  // (WeaselServerImpl.cpp), so leave the candidate window of another
+  // session alone.
+  const bool active = (ipc_id == m_active_session);
+  if (m_ui && active)
     m_ui->Hide();
-  if (m_disabled)
+  if (m_disabled || !has_session(ipc_id))
     return 0;
   DLOG(INFO) << "Remove session: session_id = " << to_session_id(ipc_id);
   // TODO: force committing? otherwise current composition would be lost
   rime_api->destroy_session(to_session_id(ipc_id));
   m_session_status_map.erase(ipc_id);
-  m_active_session = 0;
+  if (active)
+    m_active_session = 0;
   return 0;
 }
 
@@ -308,7 +326,7 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
                                             EatLine eat) {
   DLOG(INFO) << "Process key event: keycode = " << keyEvent.keycode
              << ", mask = " << keyEvent.mask << ", ipc_id = " << ipc_id;
-  if (m_disabled)
+  if (m_disabled || !has_session(ipc_id))
     return FALSE;
   RimeSessionId session_id = to_session_id(ipc_id);
   Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
@@ -335,7 +353,7 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
 
 void RimeWithWeaselHandler::CommitComposition(WeaselSessionId ipc_id) {
   DLOG(INFO) << "Commit composition: ipc_id = " << ipc_id;
-  if (m_disabled)
+  if (m_disabled || !has_session(ipc_id))
     return;
   rime_api->commit_composition(to_session_id(ipc_id));
   _UpdateUI(ipc_id);
@@ -344,7 +362,7 @@ void RimeWithWeaselHandler::CommitComposition(WeaselSessionId ipc_id) {
 
 void RimeWithWeaselHandler::ClearComposition(WeaselSessionId ipc_id) {
   DLOG(INFO) << "Clear composition: ipc_id = " << ipc_id;
-  if (m_disabled)
+  if (m_disabled || !has_session(ipc_id))
     return;
   rime_api->clear_composition(to_session_id(ipc_id));
   _UpdateUI(ipc_id);
@@ -356,7 +374,7 @@ void RimeWithWeaselHandler::SelectCandidateOnCurrentPage(
     WeaselSessionId ipc_id) {
   DLOG(INFO) << "select candidate on current page, ipc_id = " << ipc_id
              << ", index = " << index;
-  if (m_disabled)
+  if (m_disabled || !has_session(ipc_id))
     return;
   rime_api->select_candidate_on_current_page(to_session_id(ipc_id), index);
 }
@@ -367,6 +385,8 @@ bool RimeWithWeaselHandler::HighlightCandidateOnCurrentPage(
     EatLine eat) {
   DLOG(INFO) << "highlight candidate on current page, ipc_id = " << ipc_id
              << ", index = " << index;
+  if (m_disabled || !has_session(ipc_id))
+    return false;
   bool res = rime_api->highlight_candidate_on_current_page(
       to_session_id(ipc_id), index);
   _Respond(ipc_id, eat);
@@ -379,6 +399,8 @@ bool RimeWithWeaselHandler::ChangePage(bool backward,
                                        EatLine eat) {
   DLOG(INFO) << "change page, ipc_id = " << ipc_id
              << (backward ? "backward" : "foreward");
+  if (m_disabled || !has_session(ipc_id))
+    return false;
   bool res = rime_api->change_page(to_session_id(ipc_id), backward);
   _Respond(ipc_id, eat);
   _UpdateUI(ipc_id);
@@ -388,7 +410,7 @@ bool RimeWithWeaselHandler::ChangePage(bool backward,
 void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
   DLOG(INFO) << "Focus in: ipc_id = " << ipc_id
              << ", client_caps = " << client_caps;
-  if (m_disabled)
+  if (m_disabled || !has_session(ipc_id))
     return;
   _UpdateUI(ipc_id);
   m_active_session = ipc_id;
@@ -406,6 +428,8 @@ void RimeWithWeaselHandler::UpdateInputPosition(RECT const& rc,
   DLOG(INFO) << "Update input position: (" << rc.left << ", " << rc.top
              << "), ipc_id = " << ipc_id
              << ", m_active_session = " << m_active_session;
+  if (!has_session(ipc_id))
+    return;
   if (m_ui)
     m_ui->UpdateInputPosition(rc);
   if (m_disabled)
@@ -521,7 +545,7 @@ void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
 }
 
 void RimeWithWeaselHandler::StartMaintenance() {
-  m_session_status_map.clear();
+  _ClearSessions();
   Finalize();
   _UpdateUI(0);
 }
@@ -531,7 +555,7 @@ void RimeWithWeaselHandler::EndMaintenance() {
     Initialize();
     _UpdateUI(0);
   }
-  m_session_status_map.clear();
+  _ClearSessions();
 }
 
 void RimeWithWeaselHandler::SetOption(WeaselSessionId ipc_id,

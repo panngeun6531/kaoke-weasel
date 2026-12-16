@@ -85,15 +85,32 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   bool _IsSessionTSF(RimeSessionId session_id);
   void _UpdateInlinePreeditStatus(WeaselSessionId ipc_id);
 
-  RimeSessionId to_session_id(WeaselSessionId ipc_id) {
-    return m_session_status_map[ipc_id].session_id;
+  // Kaoke (H1): lookups never create a map entry. An unknown id (0, a
+  // session ended by maintenance, or a made-up id) maps to RIME session 0,
+  // which RIME does not know, and to m_no_session, whose session_id is 0.
+  bool has_session(WeaselSessionId ipc_id) const {
+    return ipc_id != 0 &&
+           m_session_status_map.find(ipc_id) != m_session_status_map.end();
+  }
+  RimeSessionId to_session_id(WeaselSessionId ipc_id) const {
+    auto it = m_session_status_map.find(ipc_id);
+    return it == m_session_status_map.end() ? 0 : it->second.session_id;
   }
   SessionStatus& get_session_status(WeaselSessionId ipc_id) {
-    return m_session_status_map[ipc_id];
+    auto it = m_session_status_map.find(ipc_id);
+    if (it != m_session_status_map.end())
+      return it->second;
+    m_no_session.session_id = 0;
+    return m_no_session;
   }
   SessionStatus& new_session_status(WeaselSessionId ipc_id) {
-    return m_session_status_map[ipc_id] = SessionStatus();
+    return m_session_status_map.insert_or_assign(ipc_id, SessionStatus())
+        .first->second;
   }
+  // A random id that is not 0 and not in use, or 0 if none could be made.
+  WeaselSessionId _NewSessionId() const;
+  // Clears the session map (and the status used for unknown ids).
+  void _ClearSessions();
 
   AppOptionsByAppName m_app_options;
   weasel::UI* m_ui;  // reference
@@ -115,8 +132,9 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   static std::string m_message_label;
   static std::string m_option_name;
   SessionStatusMap m_session_status_map;
+  // What upstream's map entry 0 was: the status of "no session".
+  SessionStatus m_no_session;
   bool m_current_dark_mode;
   bool m_global_ascii_mode;
   int m_show_notifications_time;
-  DWORD m_pid;
 };
