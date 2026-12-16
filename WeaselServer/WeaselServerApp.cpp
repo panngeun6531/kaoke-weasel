@@ -2,6 +2,7 @@
 #include "WeaselServerApp.h"
 #include <KaokeUser.h>
 #include <filesystem>
+#include <thread>
 
 WeaselServerApp::WeaselServerApp()
     : m_handler(std::make_unique<RimeWithWeaselHandler>(&m_ui)),
@@ -17,10 +18,25 @@ int WeaselServerApp::Run() {
   if (!m_server.Start())
     return -1;
 
-  // Per-user registration (I1): this process runs as the user, so add Kaoke
-  // Typing to this user's Windows language list here, once per installation
-  // (include/KaokeUser.h). The installer does only machine-wide work.
-  kaoke::RegisterLanguageListOnce();
+  // Per-user registration (I1): add Kaoke Typing to this user's Windows
+  // language list, once per installation (include/KaokeUser.h). The installer
+  // does only machine-wide work. Only when this server runs as the user at
+  // the desktop: a server started as another account (e.g. an admin's, if
+  // the installer's explorer.exe hand-off under over-the-shoulder UAC ended
+  // up as the admin) must not change that account's list (N3). It still
+  // serves. On a worker thread with its own COM apartment, so clients that
+  // connect while the server starts do not wait on InstallLayoutOrTip; the
+  // pipe's first instance already exists (Start) and the listener starts in
+  // m_server.Run() below. If the process ends first, the marker is not
+  // written and the next start tries again.
+  if (kaoke::ProcessAccount() == kaoke::Account::kDesktopUser) {
+    std::thread([] {
+      HRESULT hr = ::CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+      kaoke::RegisterLanguageListOnce();
+      if (SUCCEEDED(hr))
+        ::CoUninitialize();
+    }).detach();
+  }
 
   // win_sparkle_set_appcast_url("http://localhost:8000/weasel/update/appcast.xml");
   win_sparkle_set_registry_path(WEASEL_REG_KEY_A "\\Updates");
