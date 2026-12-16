@@ -35,8 +35,14 @@ class PipeChannelBase {
   HANDLE _CreateServerPipe(bool first);
   /* True only if the pipe's owner SID is this process's user SID. */
   static bool _PipeOwnerIsCurrentUser(HANDLE pipe);
+  /* Server: true only if the pipe's DACL is, ACE for ACE, the DACL of this
+     channel's security attributes. */
+  bool _PipeDaclIsOurs(HANDLE pipe);
   /* Client: true only if the server end of `pipe` belongs to this user. */
   static bool _ServerIsCurrentUser(HANDLE pipe);
+  /* True if `token` is an AppContainer token or below Medium integrity;
+     false if not, or if that cannot be read. */
+  static bool _TokenIsSandboxed(HANDLE token);
   inline bool _Invalid(HANDLE p) const { return p == INVALID_HANDLE_VALUE; }
 
  protected:

@@ -3,6 +3,7 @@
 #include <PipeChannel.h>
 #include <WeaselIPC.h>
 #include <aclapi.h>
+#include <cstring>
 
 #pragma comment(lib, "advapi32.lib")
 
@@ -81,12 +82,20 @@ void PipeChannelBase::_Reconnect() {
 }
 
 HANDLE PipeChannelBase::_TryConnect() {
-  // READ_CONTROL: needed to read the pipe's owner below.
+  // Exactly the rights the client uses, no GENERIC_WRITE (which includes
+  // FILE_APPEND_DATA = FILE_CREATE_PIPE_INSTANCE). This equals what the `AC`
+  // ACE grants (0x12018B, SecurityAttribute.cpp), so AppContainer clients
+  // still open the pipe but cannot add server instances:
+  //   FILE_GENERIC_READ: ReadFile, plus READ_CONTROL (owner check below),
+  //     FILE_READ_ATTRIBUTES and SYNCHRONIZE;
+  //   FILE_WRITE_DATA: WriteFile and FlushFileBuffers;
+  //   FILE_WRITE_ATTRIBUTES: SetNamedPipeHandleState (PIPE_READMODE_MESSAGE).
   // SECURITY_IDENTIFICATION: the server may identify this client but never
   // impersonate it (KaokeServer does neither; this limits a rogue server).
   auto pipe = ::CreateFile(pname.c_str(),
-                           GENERIC_READ | GENERIC_WRITE | READ_CONTROL, 0, NULL,
-                           OPEN_EXISTING,
+                           FILE_GENERIC_READ | FILE_WRITE_DATA |
+                               FILE_WRITE_ATTRIBUTES,
+                           0, NULL, OPEN_EXISTING,
                            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                            NULL);
   if (!_Invalid(pipe)) {
@@ -177,10 +186,14 @@ bool PipeChannelBase::_ServerIsCurrentUser(HANDLE pipe) {
   if (!_PipeOwnerIsCurrentUser(pipe))
     return false;
 
-  // Extra check where possible: the user of the server process's token.
-  // AppContainer clients usually cannot open the server process, and medium
-  // clients cannot open an elevated server's token; those failures are not
-  // a mismatch. Only a token user that differs from ours is.
+  // Extra check where possible: the server process's token. Reject a token
+  // whose user differs from ours, whose integrity is below Medium, or that is
+  // an AppContainer token: KaokeServer is none of these, but this user's own
+  // low-integrity or AppContainer code could have created the pipe first
+  // (residual risk in docs/identity.md). AppContainer clients usually cannot
+  // open the server process, and medium clients cannot open an elevated
+  // server's token; such failures, and failed queries, are "no information",
+  // not a mismatch.
   std::vector<BYTE> me;
   if (!GetCurrentUserAndSession(me, NULL))
     return false;
@@ -196,10 +209,70 @@ bool PipeChannelBase::_ServerIsCurrentUser(HANDLE pipe) {
         if (GetTokenUserSid(token, server) &&
             !::EqualSid(server.data(), me.data()))
           same = false;
+        if (same && _TokenIsSandboxed(token))
+          same = false;
         ::CloseHandle(token);
       }
       ::CloseHandle(process);
     }
   }
+  return same;
+}
+
+bool PipeChannelBase::_TokenIsSandboxed(HANDLE token) {
+  DWORD len = 0;
+  DWORD app_container = 0;
+  if (::GetTokenInformation(token, TokenIsAppContainer, &app_container,
+                            sizeof(app_container), &len) &&
+      app_container != 0)
+    return true;
+  len = 0;
+  ::GetTokenInformation(token, TokenIntegrityLevel, NULL, 0, &len);
+  if (len == 0)
+    return false;
+  std::vector<BYTE> info(len);
+  if (!::GetTokenInformation(token, TokenIntegrityLevel, info.data(), len,
+                             &len))
+    return false;
+  PSID label = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(info.data())->Label.Sid;
+  if (label == NULL || !::IsValidSid(label))
+    return false;
+  UCHAR count = *::GetSidSubAuthorityCount(label);
+  if (count == 0)
+    return false;
+  DWORD rid = *::GetSidSubAuthority(label, count - 1);
+  return rid < SECURITY_MANDATORY_MEDIUM_RID;
+}
+
+bool PipeChannelBase::_PipeDaclIsOurs(HANDLE pipe) {
+  if (sa == NULL || sa->lpSecurityDescriptor == NULL)
+    return false;
+  BOOL present = FALSE, defaulted = FALSE;
+  PACL ours = NULL;
+  if (!::GetSecurityDescriptorDacl(sa->lpSecurityDescriptor, &present, &ours,
+                                   &defaulted) ||
+      !present || ours == NULL)
+    return false;
+  PACL theirs = NULL;
+  PSECURITY_DESCRIPTOR sd = NULL;
+  if (::GetSecurityInfo(pipe, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION,
+                        NULL, NULL, &theirs, NULL, &sd) != ERROR_SUCCESS) {
+    if (sd != NULL)
+      ::LocalFree(sd);
+    return false;
+  }
+  bool same = theirs != NULL && theirs->AceCount == ours->AceCount;
+  for (WORD i = 0; same && i < ours->AceCount; ++i) {
+    LPVOID a = NULL, b = NULL;
+    if (!::GetAce(ours, i, &a) || !::GetAce(theirs, i, &b)) {
+      same = false;
+      break;
+    }
+    const ACE_HEADER* ha = static_cast<const ACE_HEADER*>(a);
+    const ACE_HEADER* hb = static_cast<const ACE_HEADER*>(b);
+    same = ha->AceSize == hb->AceSize && memcmp(a, b, ha->AceSize) == 0;
+  }
+  if (sd != NULL)
+    ::LocalFree(sd);
   return same;
 }

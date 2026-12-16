@@ -441,11 +441,33 @@ void PipeServer::_Log(const wchar_t* what, DWORD err) {
 bool PipeServer::CreateFirstInstance() {
   listening = _CreateServerPipe(true);
   if (_Invalid(listening)) {
-    _Log(
-        L"cannot create the first instance of the IPC pipe; error 5 means "
-        L"another process already holds the name. Not serving.",
-        ::GetLastError());
-    return false;
+    DWORD err = ::GetLastError();
+    if (err != ERROR_ACCESS_DENIED) {
+      _Log(L"cannot create the first instance of the IPC pipe. Not serving.",
+           err);
+      return false;
+    }
+    // The name exists. After a restart that is usually our own pipe: apps
+    // that talked to the previous KaokeServer keep their client handles until
+    // their next write, and the name lives until every handle is closed. Try
+    // exactly one ordinary instance, and keep it only if the pipe is this
+    // user's and carries our DACL; otherwise someone else holds the name.
+    listening = _CreateServerPipe(false);
+    if (_Invalid(listening)) {
+      _Log(L"another process holds the IPC pipe name. Not serving.",
+           ::GetLastError());
+      return false;
+    }
+    if (!_PipeOwnerIsCurrentUser(listening) || !_PipeDaclIsOurs(listening)) {
+      _Log(L"the existing IPC pipe is not this user's (owner or DACL). "
+           L"Not serving.",
+           ERROR_ACCESS_DENIED);
+      ::CloseHandle(listening);
+      listening = INVALID_HANDLE_VALUE;
+      return false;
+    }
+    _Log(L"joined the IPC pipe left by the previous KaokeServer", err);
+    return true;
   }
   // Created by us with our descriptor, so the owner must be us; check anyway.
   if (!_PipeOwnerIsCurrentUser(listening)) {

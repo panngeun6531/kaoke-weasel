@@ -33,10 +33,16 @@ void SecurityAttribute::_Init() {
   //     Everyone); AC (ALL APPLICATION PACKAGES) lets this user's AppContainer
   //     apps through the AppContainer half of the access check. Other
   //     accounts, and their AppContainer apps, match no ACE.
+  //     AC gets only 0x12018B = FILE_GENERIC_READ | FILE_WRITE_DATA |
+  //     FILE_WRITE_ATTRIBUTES (what the client asks for, PipeChannel.cpp),
+  //     not FA: an AppContainer token gets the intersection of the user and
+  //     AC grants, so without FILE_APPEND_DATA (= FILE_CREATE_PIPE_INSTANCE)
+  //     Store apps cannot add server instances. This user (FA) still can,
+  //     which KaokeServer needs for every instance after the first.
   std::wstring sddl = L"O:" + user +
                       L"S:(ML;;NW;;;LW)"
                       L"D:(A;;FA;;;SY)(A;;FA;;;" +
-                      user + L")(A;;FA;;;AC)";
+                      user + L")(A;;0x12018b;;;AC)";
   if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
           sddl.c_str(), SDDL_REVISION_1, &pd, NULL)) {
     pd = NULL;
