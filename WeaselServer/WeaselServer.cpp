@@ -10,6 +10,7 @@
 #include <RimeWithWeasel.h>
 #include <WeaselUtility.h>
 #include <KaokeUser.h>
+#include <KaokeElevation.h>
 #include <winsparkle.h>
 #include <functional>
 #include <ShellScalingApi.h>
@@ -65,15 +66,6 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
   hRes = _Module.Init(NULL, hInstance);
   ATLASSERT(SUCCEEDED(hRes));
 
-  if (!wcscmp(L"/userdir", lpstrCmdLine)) {
-    CreateDirectory(WeaselUserDataPath().c_str(), NULL);
-    WeaselServerApp::explore(WeaselUserDataPath());
-    return 0;
-  }
-  if (!wcscmp(L"/weaseldir", lpstrCmdLine)) {
-    WeaselServerApp::explore(WeaselServerApp::install_dir());
-    return 0;
-  }
   if (!wcscmp(L"/ascii", lpstrCmdLine) || !wcscmp(L"/nascii", lpstrCmdLine)) {
     weasel::Client client;
     bool ascii = !wcscmp(L"/ascii", lpstrCmdLine);
@@ -89,14 +81,41 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
 
   // command line option /q stops the running server
   bool quit = !wcscmp(L"/q", lpstrCmdLine) || !wcscmp(L"/quit", lpstrCmdLine);
+  if (quit) {
+    weasel::Client client;
+    if (client.Connect())  // try to connect to running server
+      client.ShutdownServer();
+    return 0;
+  }
+
+  // Kaoke (T7): serve only at Medium integrity or higher, never in an
+  // AppContainer. Medium and High clients reject a sandboxed server, and
+  // one that took the single-instance mutex and the pipe would lock them
+  // out for the whole session (a low-integrity app's start_service.bat
+  // started it). Exit before taking either, so a Medium start can follow.
+  const kaoke::Level level = kaoke::ProcessLevel();
+  if (level == kaoke::Level::kSandboxed || level == kaoke::Level::kUnknown) {
+    OutputDebugStringW(
+        L"KaokeServer: sandboxed or unknown integrity level; not serving.\n");
+    return 0;
+  }
+
+  if (!wcscmp(L"/userdir", lpstrCmdLine)) {
+    CreateDirectory(WeaselUserDataPath().c_str(), NULL);
+    WeaselServerApp::explore(WeaselUserDataPath());
+    return 0;
+  }
+  if (!wcscmp(L"/weaseldir", lpstrCmdLine)) {
+    WeaselServerApp::explore(WeaselServerApp::install_dir());
+    return 0;
+  }
+
   // restart if already running
   {
     weasel::Client client;
     if (client.Connect())  // try to connect to running server
     {
       client.ShutdownServer();
-      if (quit)
-        return 0;
       int retry = 0;
       while (client.Connect() && retry < 10) {
         client.ShutdownServer();
@@ -105,8 +124,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
       }
       if (retry >= 10)
         return 0;
-    } else if (quit)
-      return 0;
+    }
   }
 
   bool check_updates = !wcscmp(L"/update", lpstrCmdLine);

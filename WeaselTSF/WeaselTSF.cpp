@@ -259,6 +259,12 @@ static DWORD WINAPI StartServiceThread(LPVOID param) {
 void LaunchStartServiceAsync(const std::wstring& dir) noexcept {
   if (dir.empty())
     return;
+  // Kaoke (T7): a server started from an AppContainer or low-integrity app
+  // would run sandboxed too, and KaokeServer.exe refuses to serve there.
+  // Such apps rely on a server started at Medium (at sign-in, or by any
+  // desktop app that uses Kaoke).
+  if (weasel::CurrentProcessSandboxState() != 0)
+    return;
   std::wstring* arg = nullptr;
   try {
     arg = new std::wstring(dir);
