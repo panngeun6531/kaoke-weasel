@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "WeaselServerApp.h"
 #include <KaokeUser.h>
+#include <KaokeServerLog.h>
 #include <filesystem>
 #include <thread>
 
@@ -15,8 +16,14 @@ WeaselServerApp::WeaselServerApp()
 WeaselServerApp::~WeaselServerApp() {}
 
 int WeaselServerApp::Run() {
-  if (!m_server.Start())
+  if (!m_server.Start()) {
+    // Kaoke (FIELD-4): the reason (pipe name held by another process, a
+    // foreign DACL, ...) is the line before.
+    kaoke::ServerLogWarning(
+        L"cannot serve: the IPC pipe could not be created or joined; "
+        L"exiting.");
     return -1;
+  }
 
   // Per-user registration (I1): add Kaoke Typing to this user's Windows
   // language list, once per installation (include/KaokeUser.h). The installer
@@ -73,7 +80,10 @@ int WeaselServerApp::Run() {
   tray_icon.Create(m_server.GetHWnd());
   tray_icon.Refresh();
 
+  kaoke::ServerLogInfo(L"RIME initialized; serving.");
   int ret = m_server.Run();
+  kaoke::ServerLogInfo(L"stopped serving (code " + std::to_wstring(ret) +
+                       L"); finalizing RIME.");
 
   m_handler->Finalize();
   m_ui.Destroy();
@@ -86,8 +96,10 @@ int WeaselServerApp::Run() {
 
 void WeaselServerApp::SetupMenuHandlers() {
   std::filesystem::path dir = install_dir();
-  m_server.AddMenuHandler(ID_WEASELTRAY_QUIT,
-                          [this] { return m_server.Stop() == 0; });
+  m_server.AddMenuHandler(ID_WEASELTRAY_QUIT, [this] {
+    kaoke::ServerLogInfo(L"Quit chosen in the tray or language-bar menu.");
+    return m_server.Stop() == 0;
+  });
   m_server.AddMenuHandler(ID_WEASELTRAY_DEPLOY,
                           std::bind(execute, dir / L"KaokeDeployer.exe",
                                     std::wstring(L"/deploy")));

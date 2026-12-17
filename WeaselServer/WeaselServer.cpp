@@ -11,6 +11,7 @@
 #include <WeaselUtility.h>
 #include <KaokeUser.h>
 #include <KaokeElevation.h>
+#include <KaokeServerLog.h>
 #include <winsparkle.h>
 #include <functional>
 #include <ShellScalingApi.h>
@@ -22,11 +23,6 @@
 #include <atlstr.h>
 #pragma comment(lib, "Shcore.lib")
 CAppModule _Module;
-
-// Kaoke: why this process does not serve, or stops serving.
-static void Note(const std::wstring& what) {
-  ::OutputDebugStringW((L"KaokeServer: " + what + L"\n").c_str());
-}
 
 // Kaoke (FIELD-4): how long /restart waits for the running server to exit.
 static constexpr ULONGLONG kRestartWaitMs = 15000;
@@ -59,27 +55,31 @@ static HANDLE TakeServerInstance(bool restart) {
     if (mutex != NULL && err != ERROR_ALREADY_EXISTS) {
       stop->store(true);
       if (asking)
-        Note(L"/restart: the previous server has exited; serving in its "
-             L"place.");
+        kaoke::ServerLogInfo(
+            L"/restart: the previous server has exited; serving in its "
+            L"place.");
       return mutex;
     }
     // Another server's mutex: never keep it alive.
     if (mutex != NULL) {
       ::CloseHandle(mutex);
     } else if (err != ERROR_ACCESS_DENIED) {
-      Note(L"cannot create the single-instance mutex (error " +
-           std::to_wstring(err) + L"); not serving.");
+      kaoke::ServerLogWarning(
+          L"cannot create the single-instance mutex (error " +
+          std::to_wstring(err) + L"); not serving.");
       return NULL;
     }
     if (!restart) {
-      Note(L"another KaokeServer of this user is already running in this "
-           L"session (starting or serving); this plain start exits. "
-           L"/restart replaces it.");
+      kaoke::ServerLogInfo(
+          L"another KaokeServer of this user is already running in this "
+          L"session (starting or serving); this plain start exits. "
+          L"/restart replaces it.");
       return NULL;
     }
     if (!asking) {
       asking = true;
-      Note(L"/restart: asking the running KaokeServer to quit.");
+      kaoke::ServerLogInfo(
+          L"/restart: asking the running KaokeServer to quit.");
       try {
         std::thread([stop] {
           while (!stop->load()) {
@@ -90,14 +90,16 @@ static HANDLE TakeServerInstance(bool restart) {
           }
         }).detach();
       } catch (...) {
-        Note(L"/restart: cannot start the thread that asks the running "
-             L"server to quit.");
+        kaoke::ServerLogWarning(
+            L"/restart: cannot start the thread that asks the running "
+            L"server to quit.");
       }
     }
     if (::GetTickCount64() >= deadline) {
       stop->store(true);
-      Note(L"/restart: the running KaokeServer did not exit within " +
-           std::to_wstring(kRestartWaitMs / 1000) + L" s; not serving.");
+      kaoke::ServerLogWarning(
+          L"/restart: the running KaokeServer did not exit within " +
+          std::to_wstring(kRestartWaitMs / 1000) + L" s; not serving.");
       return NULL;
     }
     ::Sleep(100);
@@ -132,8 +134,13 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
   // SID; upstream compared the (localised) user name with "SYSTEM".
   {
     std::vector<BYTE> sid;
-    if (kaoke::GetProcessUserSid(sid) && kaoke::IsServiceAccount(sid.data()))
+    if (kaoke::GetProcessUserSid(sid) &&
+        kaoke::IsServiceAccount(sid.data())) {
+      // Only to the debugger: such a process never writes the log file.
+      kaoke::ServerLogWarning(
+          L"runs as LocalSystem or a service account; not serving.");
       return 1;
+    }
   }
 
   HRESULT hRes = ::CoInitialize(NULL);
@@ -170,8 +177,12 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
   bool quit = !wcscmp(L"/q", lpstrCmdLine) || !wcscmp(L"/quit", lpstrCmdLine);
   if (quit) {
     weasel::Client client;
-    if (client.Connect())  // try to connect to running server
+    if (client.Connect()) {  // try to connect to running server
+      kaoke::ServerLogInfo(L"/quit: asking the running KaokeServer to quit.");
       client.ShutdownServer();
+    } else {
+      kaoke::ServerLogInfo(L"/quit: no running KaokeServer to ask.");
+    }
     return 0;
   }
 
@@ -182,8 +193,9 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
   // started it). Exit before taking either, so a Medium start can follow.
   const kaoke::Level level = kaoke::ProcessLevel();
   if (level == kaoke::Level::kSandboxed || level == kaoke::Level::kUnknown) {
-    OutputDebugStringW(
-        L"KaokeServer: sandboxed or unknown integrity level; not serving.\n");
+    // Only to the debugger: a sandboxed process never writes the log file.
+    kaoke::ServerLogWarning(
+        L"sandboxed or unknown integrity level (T7); not serving.");
     return 0;
   }
 
@@ -193,11 +205,18 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
   // single-instance mutex, /restart, and any user-data work (RIME loads the
   // user's YAML and Lua). Only if the whole desktop runs elevated does it
   // serve here; with another account's shell or no shell it does not serve.
-  if (kaoke::RunUnelevated(lpstrCmdLine, handed_off) !=
-      kaoke::Where::kRunHere) {
-    OutputDebugStringW(
-        L"KaokeServer: elevated; handed to the desktop shell or not "
-        L"serving.\n");
+  // Only to the debugger: an elevated process never writes the log file.
+  const kaoke::Where where = kaoke::RunUnelevated(lpstrCmdLine, handed_off);
+  if (where == kaoke::Where::kHandedOff) {
+    kaoke::ServerLogInfo(
+        L"elevated; started again un-elevated through the desktop shell "
+        L"(L1). This process exits.");
+    return 0;
+  }
+  if (where != kaoke::Where::kRunHere) {
+    kaoke::ServerLogWarning(
+        L"elevated, and the desktop shell cannot start it un-elevated for "
+        L"this user (L1); not serving.");
     return 0;
   }
 
@@ -218,6 +237,12 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
   const bool restart = !wcscmp(L"/restart", lpstrCmdLine);
   if (TakeServerInstance(restart) == NULL)
     return 0;
+  {
+    const std::string version(WEASEL_VERSION);  // ASCII digits and dots
+    kaoke::ServerLogInfo(std::wstring(L"starting") +
+                         (restart ? L" (/restart)" : L"") + L", version " +
+                         std::wstring(version.begin(), version.end()) + L".");
+  }
 
   bool check_updates = !wcscmp(L"/update", lpstrCmdLine);
   if (check_updates) {
@@ -233,8 +258,10 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
     nRet = app.Run();
   } catch (...) {
     // bad luck...
+    kaoke::ServerLogWarning(L"an exception ended the server.");
     nRet = -1;
   }
+  kaoke::ServerLogInfo(L"exiting (code " + std::to_wstring(nRet) + L").");
 
   _Module.Term();
   ::CoUninitialize();

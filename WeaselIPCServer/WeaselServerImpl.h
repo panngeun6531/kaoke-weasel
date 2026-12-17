@@ -21,6 +21,9 @@ struct PipeConnection {
      AppContainer, so it may send control commands (shutdown, maintenance,
      tray commands). False if that could not be established. */
   bool may_control = false;
+  /* Kaoke (FIELD-4): the client's process id when it connected, for the
+     log only (a process id can be reused, so never for a decision). */
+  DWORD client_pid = 0;
   /* The body of the request being handled (zero padded), `body_chars` long. */
   const wchar_t* body = nullptr;
   size_t body_chars = 0;

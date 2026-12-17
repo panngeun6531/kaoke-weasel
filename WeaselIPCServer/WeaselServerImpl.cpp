@@ -5,6 +5,7 @@
 #include <Windows.h>
 #include <resource.h>
 #include <WeaselUtility.h>
+#include <KaokeServerLog.h>
 
 namespace weasel {
 class PipeServer : public PipeChannel<DWORD, PipeMessage> {
@@ -134,6 +135,7 @@ LRESULT ServerImpl::OnClose(UINT uMsg,
                             WPARAM wParam,
                             LPARAM lParam,
                             BOOL& bHandled) {
+  kaoke::ServerLogInfo(L"WM_CLOSE received; stopping.");
   Stop();
   return 0;
 }
@@ -157,6 +159,8 @@ LRESULT ServerImpl::OnEndSystemSession(UINT uMsg,
                                        WPARAM wParam,
                                        LPARAM lParam,
                                        BOOL& bHandled) {
+  if (wParam)
+    kaoke::ServerLogInfo(L"the Windows session is ending.");
   if (m_pRequestHandler) {
     m_pRequestHandler->Finalize();
     m_pRequestHandler = nullptr;
@@ -239,6 +243,9 @@ int ServerImpl::Run() {
     channel->Listen(m_listener, m_on_disconnect);
     // Kaoke: Listen returns only when the pipe can no longer be served
     // safely; quit instead of running without (or with someone else's) pipe.
+    kaoke::ServerLogWarning(
+        L"the IPC pipe can no longer be served (see the line before); "
+        L"stopping.");
     Stop();
   });
 
@@ -309,9 +316,32 @@ DWORD ServerImpl::OnKeyEvent(WEASEL_IPC_COMMAND uMsg,
                                            _ReplyWriter());
 }
 
+// Kaoke (FIELD-4): "pid <n> (<exe path>)" of a client, for the log.
+static std::wstring DescribeClientProcess(DWORD pid) {
+  std::wstring what = L"pid " + std::to_wstring(pid);
+  if (pid == 0)
+    return what + L" (unknown)";
+  HANDLE process =
+      ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (process == NULL)
+    return what;
+  wchar_t path[MAX_PATH] = {0};
+  DWORD len = MAX_PATH;
+  if (::QueryFullProcessImageNameW(process, 0, path, &len))
+    what += L" (" + std::wstring(path, len) + L")";
+  ::CloseHandle(process);
+  return what;
+}
+
 DWORD ServerImpl::OnShutdownServer(WEASEL_IPC_COMMAND uMsg,
                                    DWORD wParam,
                                    DWORD lParam) {
+  // Kaoke (FIELD-4): who asked (KaokeServer.exe /quit or /restart, the
+  // installer's /quit, KaokeDeployer, ...), so field logs show why a
+  // server ended.
+  kaoke::ServerLogInfo(
+      L"shutdown requested over the IPC pipe by " +
+      DescribeClientProcess(m_conn ? m_conn->client_pid : 0) + L"; stopping.");
   Stop();
   return 0;
 }
@@ -565,12 +595,12 @@ PipeServer::PipeServer(std::wstring&& pn_cmd, SECURITY_ATTRIBUTES* s)
     : PipeChannel(std::move(pn_cmd), s) {}
 
 void PipeServer::_Log(const wchar_t* what, DWORD err) {
-  std::wstring msg = L"KaokeServer: ";
-  msg += what;
+  // Kaoke (FIELD-4): to KaokeServer.log as well as the debugger.
+  std::wstring msg = what;
   msg += L" (error ";
   msg += std::to_wstring(err);
-  msg += L")\n";
-  ::OutputDebugStringW(msg.c_str());
+  msg += L")";
+  kaoke::ServerLogWarning(msg);
 }
 
 bool PipeServer::CreateFirstInstance() {
@@ -857,6 +887,10 @@ void PipeServer::_ProcessPipeThread(HANDLE pipe,
       if (!identified) {
         // Once per connection, after its first message (M2).
         conn.may_control = _ClientMayControl(pipe);
+        // For the log only (FIELD-4); never used to decide anything.
+        ULONG pid = 0;
+        if (::GetNamedPipeClientProcessId(pipe, &pid))
+          conn.client_pid = pid;
         identified = true;
       }
       conn.body = reinterpret_cast<const wchar_t*>(request.get());
