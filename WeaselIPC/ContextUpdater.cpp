@@ -79,8 +79,12 @@ void ContextUpdater::_StoreCand(Deserializer::KeyType k,
   // copy, then make it consistent before anything indexes it: the panel
   // reads comments[i] and labels[i] for every candidate and uses
   // `highlighted` as an index.
+  // Kaoke (m7): the archive itself refuses a reply whose lists (candidates,
+  // comments, labels, text attributes) have more than kMaxCandidates items
+  // or whose strings are longer than the reply, before it allocates them
+  // (BoundedWiarchive in Deserializer.h); the resize below only trims.
   CandidateInfo loaded;
-  if (!TryDeserialize(value, loaded)) {
+  if (!TryDeserialize(value, loaded, kMaxCandidates)) {
     cinfo.clear();
     cinfo.comments.clear();
     return;
