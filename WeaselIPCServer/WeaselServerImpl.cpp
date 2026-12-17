@@ -52,11 +52,13 @@ class PipeServer : public PipeChannel<DWORD, PipeMessage> {
   bool _SecurityUnchanged(HANDLE pipe) const;
   /* Kaoke (M3, Pass B review concern 1): same-user code can rewrite the DACL
      (the owner has WRITE_DAC), e.g. to let another account add instances or
-     to take away this user's FILE_CREATE_PIPE_INSTANCE. If the owner or DACL
-     of `pipe` (an instance of this server's own pipe) changed, set the saved
-     ones again through `pipe` (instances are opened with WRITE_DAC and
-     WRITE_OWNER, so a later DACL cannot take that away), log it and go on.
-     False only if they cannot be restored: the server must stop. */
+     to take away this user's FILE_CREATE_PIPE_INSTANCE. If the DACL of
+     `pipe` (an instance of this server's own pipe) changed, set the saved
+     one again through `pipe` (instances are opened with WRITE_DAC, so a
+     later DACL cannot take that away), log it and go on. A changed owner is
+     not restored (FIELD-4: instances cannot have WRITE_OWNER; only elevated
+     code or an administrator can make another SID the owner): the server
+     stops. False if the server must stop. */
   bool _KeepSecurity(HANDLE pipe);
   static bool _ReadSecurity(HANDLE pipe,
                             std::vector<BYTE>& owner,
@@ -704,21 +706,27 @@ bool PipeServer::_KeepSecurity(HANDLE pipe) {
          ERROR_INVALID_SECURITY_DESCR);
     return false;
   }
-  // SetSecurityInfo takes non-const pointers; give it copies.
-  std::vector<BYTE> owner(owner_at_start), dacl(dacl_at_start);
-  const DWORD err = ::SetSecurityInfo(
-      pipe, SE_KERNEL_OBJECT,
-      OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-      reinterpret_cast<PSID>(owner.data()), NULL,
-      reinterpret_cast<PACL>(dacl.data()), NULL);
+  // Kaoke (FIELD-4): the owner cannot be restored (no instance has
+  // WRITE_OWNER, see _CreateServerPipe), and only elevated code of this user
+  // or an administrator can set another owner: stop.
+  std::vector<BYTE> owner_now, dacl_now;
+  if (!_ReadSecurity(pipe, owner_now, dacl_now) || owner_now != owner_at_start) {
+    _Log(L"the IPC pipe's owner changed (or cannot be read); it cannot be "
+         L"restored. Stopping.",
+         ERROR_INVALID_OWNER);
+    return false;
+  }
+  // SetSecurityInfo takes a non-const pointer; give it a copy.
+  std::vector<BYTE> dacl(dacl_at_start);
+  const DWORD err =
+      ::SetSecurityInfo(pipe, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION,
+                        NULL, NULL, reinterpret_cast<PACL>(dacl.data()), NULL);
   if (err != ERROR_SUCCESS || !_SecurityUnchanged(pipe)) {
-    _Log(L"the IPC pipe's owner or DACL changed and cannot be restored. "
-         L"Stopping.",
+    _Log(L"the IPC pipe's DACL changed and cannot be restored. Stopping.",
          err != ERROR_SUCCESS ? err : ERROR_INVALID_SECURITY_DESCR);
     return false;
   }
-  _Log(L"the IPC pipe's owner or DACL had changed; restored them, still "
-       L"serving",
+  _Log(L"the IPC pipe's DACL had changed; restored it, still serving",
        ERROR_INVALID_SECURITY_DESCR);
   return true;
 }
