@@ -303,7 +303,9 @@ void WeaselTSF::_HandleLangBarMenuSelect(UINT wID) {
       if (RegGetStringValue(HKEY_LOCAL_MACHINE, GetWeaselRegName(),
                             L"WeaselRoot", dir) == ERROR_SUCCESS) {
         if (wID == ID_WEASELTRAY_RERUN_SERVICE) {
-          LaunchStartServiceAsync(dir);
+          // Kaoke (FIELD-4): start_service.bat is a plain start, which no
+          // longer replaces a running server.
+          RestartServerAsync(dir);
         } else
           explore(dir);
       }

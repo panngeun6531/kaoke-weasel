@@ -11,8 +11,15 @@ class CCompartmentEventSink;
 // Kaoke: run `<dir>\start_service.bat` on a short-lived worker thread. The
 // worker touches no WeaselTSF object and no IPC handle (they belong to the
 // TSF thread), and holds a reference on this DLL until it has left the DLL's
-// code. Never throws.
+// code. Never throws. Kaoke (FIELD-4): for the IME's own automatic starts,
+// so it does nothing while a server holds its single-instance mutex, and
+// launches at most once per 10 s in this process. Never in a sandboxed app
+// (T7).
 void LaunchStartServiceAsync(const std::wstring& dir) noexcept;
+// Kaoke (FIELD-4): run `<dir>\KaokeServer.exe /restart` the same way, which
+// replaces the running server (the language bar's "Rerun service"). No
+// back-off; never in a sandboxed app (T7). Never throws.
+void RestartServerAsync(const std::wstring& dir) noexcept;
 
 class WeaselTSF : public ITfTextInputProcessorEx,
                   public ITfThreadMgrEventSink,

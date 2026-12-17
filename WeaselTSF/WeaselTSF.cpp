@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 
 #include <WeaselIPCData.h>
+#include <atomic>
 #include <thread>
 #include <shellapi.h>
 #include "WeaselTSF.h"
@@ -243,31 +244,44 @@ void WeaselTSF::_Reconnect() {
   }
 }
 
+namespace {
+// What a launch thread starts, in `dir`.
+struct ServerLaunch {
+  std::wstring dir;
+  // false: start_service.bat (a plain start); true: KaokeServer.exe /restart.
+  bool restart = false;
+};
+
+// Kaoke (FIELD-4): the GetTickCount64() of this process's last automatic
+// start_service.bat launch (0: none yet), and the least time between two.
+std::atomic<ULONGLONG> g_last_auto_launch{0};
+constexpr ULONGLONG kAutoLaunchIntervalMs = 10000;
+}  // namespace
+
 static DWORD WINAPI StartServiceThread(LPVOID param) {
-  std::wstring* dir = static_cast<std::wstring*>(param);
+  ServerLaunch* launch = static_cast<ServerLaunch*>(param);
   try {
-    ShellExecuteW(NULL, L"open", (*dir + L"\\start_service.bat").c_str(), NULL,
-                  dir->c_str(), SW_HIDE);
+    if (launch->restart)
+      ShellExecuteW(NULL, L"open",
+                    (launch->dir + L"\\KaokeServer.exe").c_str(), L"/restart",
+                    launch->dir.c_str(), SW_HIDE);
+    else
+      ShellExecuteW(NULL, L"open",
+                    (launch->dir + L"\\start_service.bat").c_str(), NULL,
+                    launch->dir.c_str(), SW_HIDE);
   } catch (...) {
   }
-  delete dir;
-  // Drops the reference LaunchStartServiceAsync took, after leaving our code.
+  delete launch;
+  // Drops the reference LaunchServerAsyncImpl took, after leaving our code.
   ::FreeLibraryAndExitThread(g_hInst, 0);
   return 0;
 }
 
-void LaunchStartServiceAsync(const std::wstring& dir) noexcept {
-  if (dir.empty())
-    return;
-  // Kaoke (T7): a server started from an AppContainer or low-integrity app
-  // would run sandboxed too, and KaokeServer.exe refuses to serve there.
-  // Such apps rely on a server started at Medium (at sign-in, or by any
-  // desktop app that uses Kaoke).
-  if (weasel::CurrentProcessSandboxState() != 0)
-    return;
-  std::wstring* arg = nullptr;
+static void LaunchServerAsyncImpl(const std::wstring& dir,
+                                  bool restart) noexcept {
+  ServerLaunch* arg = nullptr;
   try {
-    arg = new std::wstring(dir);
+    arg = new ServerLaunch{dir, restart};
   } catch (...) {
     return;
   }
@@ -287,6 +301,50 @@ void LaunchStartServiceAsync(const std::wstring& dir) noexcept {
   ::CloseHandle(thread);  // nothing waits for it
 }
 
+void LaunchStartServiceAsync(const std::wstring& dir) noexcept {
+  if (dir.empty())
+    return;
+  // Kaoke (T7): a server started from an AppContainer or low-integrity app
+  // would run sandboxed too, and KaokeServer.exe refuses to serve there.
+  // Such apps rely on a server started at Medium (at sign-in, or by any
+  // desktop app that uses Kaoke).
+  if (weasel::CurrentProcessSandboxState() != 0)
+    return;
+  try {
+    // Kaoke (FIELD-4): a server that is starting, initializing RIME or
+    // serving holds its single-instance mutex. Then start nothing: the
+    // next key press connects again (and its keys pass through to the app
+    // meanwhile). Upstream started another server here, which shut the
+    // running one down, and the apps' launches kept every server from
+    // finishing its start after sign-in.
+    if (weasel::ServerInstanceExists())
+      return;
+  } catch (...) {
+    return;
+  }
+  // At most one launch per kAutoLaunchIntervalMs in this process, however
+  // many keys fail meanwhile (a new server needs a moment to take the
+  // mutex).
+  const ULONGLONG now = ::GetTickCount64();
+  ULONGLONG last = g_last_auto_launch.load();
+  if (last != 0 && now - last < kAutoLaunchIntervalMs)
+    return;
+  if (!g_last_auto_launch.compare_exchange_strong(last, now))
+    return;  // another thread of this process launched just now
+  LaunchServerAsyncImpl(dir, false);
+}
+
+void RestartServerAsync(const std::wstring& dir) noexcept {
+  if (dir.empty())
+    return;
+  // Kaoke (T7): as above, never from a sandboxed app.
+  if (weasel::CurrentProcessSandboxState() != 0)
+    return;
+  // The user asked for it: no back-off, and it replaces a running server
+  // (FIELD-4: a plain start no longer does).
+  LaunchServerAsyncImpl(dir, true);
+}
+
 static unsigned int retry = 0;
 
 bool WeaselTSF::_EnsureServerConnected() {
@@ -304,7 +362,10 @@ bool WeaselTSF::_EnsureServerConnected() {
       // `this` 500 ms later, i.e. closed and replaced m_client's pipe handle
       // while this thread might be using it, and touched `this` after the
       // TSF could have released it. Only the TSF thread touches m_client:
-      // the next key press reconnects here.
+      // the next key press reconnects here. Kaoke (FIELD-4): the launch
+      // starts nothing while a server holds its single-instance mutex
+      // (starting, initializing or serving) and at most once per 10 s in
+      // this process; a server it starts exits if another already runs.
       if (!deployer_running && !m_client.Echo())
         LaunchStartServiceAsync(_GetRootDir());
       retry = 0;
