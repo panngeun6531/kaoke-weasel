@@ -126,11 +126,20 @@ static int CustomInstall(bool installing) {
     std::wstring dir(install_dir());
     const kaoke::Account account = kaoke::ProcessAccount();
     std::thread th([dir, account]() {
-      // Restart the user's server un-elevated, as the desktop user (I2): a
-      // new KaokeServer.exe asks the running one of the same user to quit
-      // before it starts serving (WeaselServer.cpp), so no separate /q.
-      // Nothing to start without a desktop user (SYSTEM, session 0).
-      if (account != kaoke::Account::kNoDesktopUser)
+      // Kaoke (FIELD-4): a plain start leaves a running server alone, so
+      // the restart is asked for with /restart. As the desktop user (also
+      // elevated: KaokeServer.exe then starts itself again, with /restart,
+      // un-elevated through the desktop shell, L1) it replaces the user's
+      // running server, which then reads the new RimeUserDir. As another
+      // account (over-the-shoulder UAC) the RimeUserDir just written is that
+      // account's, not the desktop user's, so the desktop user's server only
+      // needs to be running: a plain start through explorer.exe (I2), which
+      // exits if one already is. Nothing to start without a desktop user
+      // (SYSTEM, session 0).
+      if (account == kaoke::Account::kDesktopUser)
+        ShellExecuteW(NULL, L"open", (dir + L"\\KaokeServer.exe").c_str(),
+                      L"/restart", dir.c_str(), SW_SHOWNORMAL);
+      else if (account != kaoke::Account::kNoDesktopUser)
         start_as_desktop_user(dir + L"\\KaokeServer.exe");
       // Deploy only into this account's own user folder. Otherwise the
       // restarted server's maintenance deploys the user's folder itself.

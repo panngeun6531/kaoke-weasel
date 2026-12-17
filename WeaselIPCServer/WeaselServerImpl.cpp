@@ -197,15 +197,10 @@ DWORD ServerImpl::OnCommand(WEASEL_IPC_COMMAND uMsg,
 }
 
 int ServerImpl::Start() {
-  std::wstring instanceName = L"(KAOKETYPING)Furandōru-Sukāretto-";
-  instanceName += getUsername();
-  HANDLE hMutexOneInstance = ::CreateMutex(NULL, FALSE, instanceName.c_str());
-  bool areYouOK = (::GetLastError() == ERROR_ALREADY_EXISTS ||
-                   ::GetLastError() == ERROR_ACCESS_DENIED);
-
-  if (areYouOK) {
-    return 0;  // assure single instance
-  }
+  // Kaoke (FIELD-4): the single-instance mutex
+  // (weasel::ServerInstanceMutexName) is taken in WeaselServer.cpp before
+  // any heavy work and held for the whole process, so this process is the
+  // only server of this user in this session by now.
 
   // Kaoke: own the pipe name before anything else. If another process
   // already holds it (another account squatting it, for example), do not

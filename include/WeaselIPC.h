@@ -276,4 +276,29 @@ inline std::wstring GetPipeName() {
   pipe_name += std::to_wstring(session);
   return pipe_name;
 }
+
+// Kaoke (FIELD-4): KaokeServer.exe creates a mutex of this name as the first
+// thing after its T7 and L1 checks, before RIME or the pipe, and holds it
+// until the process ends (WeaselServer.cpp). While it exists a server of this
+// user is starting, initializing RIME, serving or shutting down in this
+// session: a plain start exits, and the IME does not start another. The name
+// is the one earlier builds created in ServerImpl::Start (escaped, so it does
+// not depend on the source encoding), so their servers count too.
+inline std::wstring ServerInstanceMutexName() {
+  return std::wstring(L"(KAOKETYPING)Furandōru-Sukāretto-") +
+         getUsername();
+}
+
+// True if the mutex above exists in this session. Opened for SYNCHRONIZE
+// only and closed at once, so asking never keeps a dead server's mutex
+// alive. ERROR_ACCESS_DENIED also means it exists.
+inline bool ServerInstanceExists() {
+  HANDLE mutex =
+      ::OpenMutexW(SYNCHRONIZE, FALSE, ServerInstanceMutexName().c_str());
+  if (mutex != NULL) {
+    ::CloseHandle(mutex);
+    return true;
+  }
+  return ::GetLastError() == ERROR_ACCESS_DENIED;
+}
 }  // namespace weasel

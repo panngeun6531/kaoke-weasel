@@ -15,10 +15,94 @@
 #include <functional>
 #include <ShellScalingApi.h>
 #include <WinUser.h>
+#include <atomic>
 #include <memory>
+#include <string>
+#include <thread>
 #include <atlstr.h>
 #pragma comment(lib, "Shcore.lib")
 CAppModule _Module;
+
+// Kaoke: why this process does not serve, or stops serving.
+static void Note(const std::wstring& what) {
+  ::OutputDebugStringW((L"KaokeServer: " + what + L"\n").c_str());
+}
+
+// Kaoke (FIELD-4): how long /restart waits for the running server to exit.
+static constexpr ULONGLONG kRestartWaitMs = 15000;
+
+// Kaoke (FIELD-4): one server per user and session. Takes the
+// single-instance mutex (weasel::ServerInstanceMutexName) and returns its
+// handle, which the process holds until it ends; NULL if this process must
+// not serve.
+//
+// A plain start (no arguments: the HKLM Run value, start_service.bat, the
+// installer) never replaces a running server: it exits. Upstream's "restart
+// if already running" let every app's start_service.bat shut down the
+// server, also one still initializing RIME, so after sign-in a server was
+// started and killed several times a second and none ever served
+// (FIELD-4). Only /restart (the language bar's "Rerun service", KaokeSetup's
+// restart) asks the running server to quit and serves once it has gone,
+// within kRestartWaitMs.
+static HANDLE TakeServerInstance(bool restart) {
+  const std::wstring name = weasel::ServerInstanceMutexName();
+  // The quit request goes out on its own thread: a server reads it only
+  // once its listener runs (after RIME has initialized), and one that never
+  // answers must not hold this process past the deadline. It stops asking
+  // as soon as this process owns the mutex, before it creates its own pipe.
+  auto stop = std::make_shared<std::atomic<bool>>(false);
+  bool asking = false;
+  const ULONGLONG deadline = ::GetTickCount64() + kRestartWaitMs;
+  for (;;) {
+    HANDLE mutex = ::CreateMutexW(NULL, FALSE, name.c_str());
+    const DWORD err = ::GetLastError();
+    if (mutex != NULL && err != ERROR_ALREADY_EXISTS) {
+      stop->store(true);
+      if (asking)
+        Note(L"/restart: the previous server has exited; serving in its "
+             L"place.");
+      return mutex;
+    }
+    // Another server's mutex: never keep it alive.
+    if (mutex != NULL) {
+      ::CloseHandle(mutex);
+    } else if (err != ERROR_ACCESS_DENIED) {
+      Note(L"cannot create the single-instance mutex (error " +
+           std::to_wstring(err) + L"); not serving.");
+      return NULL;
+    }
+    if (!restart) {
+      Note(L"another KaokeServer of this user is already running in this "
+           L"session (starting or serving); this plain start exits. "
+           L"/restart replaces it.");
+      return NULL;
+    }
+    if (!asking) {
+      asking = true;
+      Note(L"/restart: asking the running KaokeServer to quit.");
+      try {
+        std::thread([stop] {
+          while (!stop->load()) {
+            weasel::Client client;
+            if (client.Connect() && !stop->load())
+              client.ShutdownServer();
+            ::Sleep(500);
+          }
+        }).detach();
+      } catch (...) {
+        Note(L"/restart: cannot start the thread that asks the running "
+             L"server to quit.");
+      }
+    }
+    if (::GetTickCount64() >= deadline) {
+      stop->store(true);
+      Note(L"/restart: the running KaokeServer did not exit within " +
+           std::to_wstring(kRestartWaitMs / 1000) + L" s; not serving.");
+      return NULL;
+    }
+    ::Sleep(100);
+  }
+}
 
 int WINAPI _tWinMain(HINSTANCE hInstance,
                      HINSTANCE /*hPrevInstance*/,
@@ -106,7 +190,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
   // Kaoke (L1): never serve elevated. An elevated app's start_service.bat
   // (or "Run as administrator") started this server: start it again
   // un-elevated through the desktop shell and exit, before /userdir, the
-  // restart of a running server, and any user-data work (RIME loads the
+  // single-instance mutex, /restart, and any user-data work (RIME loads the
   // user's YAML and Lua). Only if the whole desktop runs elevated does it
   // serve here; with another account's shell or no shell it does not serve.
   if (kaoke::RunUnelevated(lpstrCmdLine, handed_off) !=
@@ -127,22 +211,13 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
     return 0;
   }
 
-  // restart if already running
-  {
-    weasel::Client client;
-    if (client.Connect())  // try to connect to running server
-    {
-      client.ShutdownServer();
-      int retry = 0;
-      while (client.Connect() && retry < 10) {
-        client.ShutdownServer();
-        retry++;
-        Sleep(50);
-      }
-      if (retry >= 10)
-        return 0;
-    }
-  }
+  // Kaoke (FIELD-4): one server per user and session, decided before any
+  // heavy work (RIME, the pipe, the UI). A plain start exits if a server
+  // already runs; only /restart replaces it (TakeServerInstance). The
+  // handle is never closed: the mutex lives exactly as long as this process.
+  const bool restart = !wcscmp(L"/restart", lpstrCmdLine);
+  if (TakeServerInstance(restart) == NULL)
+    return 0;
 
   bool check_updates = !wcscmp(L"/update", lpstrCmdLine);
   if (check_updates) {
