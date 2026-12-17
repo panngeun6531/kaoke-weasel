@@ -47,17 +47,28 @@ class PipeServer : public PipeChannel<DWORD, PipeMessage> {
   /* Kaoke (M3): the pipe's owner SID and DACL as they were when this server
      took the name (all instances share one descriptor). */
   bool _RememberSecurity(HANDLE pipe);
-  /* True only if the pipe's owner and DACL are still exactly those. Same-user
-     code can rewrite the DACL (the owner has WRITE_DAC), e.g. to let
-     another account add instances; the server then stops. */
+  /* True only if the pipe's owner and DACL are still exactly those. */
   bool _SecurityUnchanged(HANDLE pipe) const;
+  /* Kaoke (M3, Pass B review concern 1): same-user code can rewrite the DACL
+     (the owner has WRITE_DAC), e.g. to let another account add instances or
+     to take away this user's FILE_CREATE_PIPE_INSTANCE. If the owner or DACL
+     of `pipe` (an instance of this server's own pipe) changed, set the saved
+     ones again through `pipe` (instances are opened with WRITE_DAC and
+     WRITE_OWNER, so a later DACL cannot take that away), log it and go on.
+     False only if they cannot be restored: the server must stop. */
+  bool _KeepSecurity(HANDLE pipe);
   static bool _ReadSecurity(HANDLE pipe,
                             std::vector<BYTE>& owner,
                             std::vector<BYTE>& dacl);
-  /* Create the next (not first) instance into `listening`. False if the
-     server must stop; true otherwise, with `listening` still invalid after a
-     transient error. */
-  bool _NextInstance();
+  /* Create the next (not first) instance into `listening`. `held` is an
+     instance of this server's pipe that it still holds (the one just
+     connected), or INVALID_HANDLE_VALUE after a transient error. While one is
+     held the name cannot have changed hands, so a changed owner or DACL is
+     restored first (through `held`) and the new instance is ours; with none
+     held, a new instance whose owner or DACL differ may be someone else's
+     pipe and is never "restored". False if the server must stop; true
+     otherwise, with `listening` still invalid after a transient error. */
+  bool _NextInstance(HANDLE held);
   static void _Log(const wchar_t* what, DWORD err);
 
   /* The instance waiting for the next client. */
@@ -660,8 +671,46 @@ bool PipeServer::_SecurityUnchanged(HANDLE pipe) const {
          dacl == dacl_at_start;
 }
 
-bool PipeServer::_NextInstance() {
+bool PipeServer::_KeepSecurity(HANDLE pipe) {
+  if (_SecurityUnchanged(pipe))
+    return true;
+  if (owner_at_start.empty() || dacl_at_start.empty()) {
+    _Log(L"no saved owner and DACL of the IPC pipe. Stopping.",
+         ERROR_INVALID_SECURITY_DESCR);
+    return false;
+  }
+  // SetSecurityInfo takes non-const pointers; give it copies.
+  std::vector<BYTE> owner(owner_at_start), dacl(dacl_at_start);
+  const DWORD err = ::SetSecurityInfo(
+      pipe, SE_KERNEL_OBJECT,
+      OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+      reinterpret_cast<PSID>(owner.data()), NULL,
+      reinterpret_cast<PACL>(dacl.data()), NULL);
+  if (err != ERROR_SUCCESS || !_SecurityUnchanged(pipe)) {
+    _Log(L"the IPC pipe's owner or DACL changed and cannot be restored. "
+         L"Stopping.",
+         err != ERROR_SUCCESS ? err : ERROR_INVALID_SECURITY_DESCR);
+    return false;
+  }
+  _Log(L"the IPC pipe's owner or DACL had changed; restored them, still "
+       L"serving",
+       ERROR_INVALID_SECURITY_DESCR);
+  return true;
+}
+
+bool PipeServer::_NextInstance(HANDLE held) {
+  const bool ours = !_Invalid(held);
+  // Restore first, so a DACL without this user's FILE_CREATE_PIPE_INSTANCE
+  // cannot make the creation below fail with ERROR_ACCESS_DENIED.
+  if (ours && !_KeepSecurity(held))
+    return false;
   HANDLE next = _CreateServerPipe(false);
+  if (_Invalid(next) && ours && ::GetLastError() == ERROR_ACCESS_DENIED) {
+    // Changed again between the restore and the creation: once more.
+    if (!_KeepSecurity(held))
+      return false;
+    next = _CreateServerPipe(false);
+  }
   if (_Invalid(next)) {
     DWORD err = ::GetLastError();
     if (err == ERROR_ACCESS_DENIED) {
@@ -671,9 +720,13 @@ bool PipeServer::_NextInstance() {
     _Log(L"cannot create another IPC pipe instance; will retry", err);
     return true;
   }
-  // Instances share the security descriptor of the first one. If the name
-  // was ever free and someone else created it, this instance would be theirs.
-  if (!_PipeOwnerIsCurrentUser(next) || !_SecurityUnchanged(next)) {
+  // Instances share the security descriptor of the first one. Without a
+  // held instance, the name may have been free and someone else may have
+  // created it: then this instance would be theirs, so never restore it.
+  const bool kept = ours ? _KeepSecurity(next)
+                         : _PipeOwnerIsCurrentUser(next) &&
+                               _SecurityUnchanged(next);
+  if (!kept || !_PipeOwnerIsCurrentUser(next)) {
     _Log(L"the IPC pipe's owner or DACL is not the one it had. Stopping.",
          ERROR_INVALID_OWNER);
     ::CloseHandle(next);
@@ -693,8 +746,8 @@ void PipeServer::Listen(ServerHandler const& handler,
   for (;;) {
     boost::this_thread::interruption_point();
     if (_Invalid(listening)) {
-      // Only after a transient failure in _NextInstance.
-      if (!_NextInstance())
+      // Only after a transient failure in _NextInstance; no instance held.
+      if (!_NextInstance(INVALID_HANDLE_VALUE))
         return;
       if (_Invalid(listening)) {
         ::Sleep(1000);
@@ -716,17 +769,23 @@ void PipeServer::Listen(ServerHandler const& handler,
     HANDLE pipe = listening;
     listening = INVALID_HANDLE_VALUE;
     // Kaoke (M3): re-verify the pipe's owner and DACL at every accepted
-    // connection. If they changed (e.g. someone granted another account
-    // FILE_CREATE_PIPE_INSTANCE), stop serving: the server exits.
-    if (!_SecurityUnchanged(pipe)) {
-      _Log(L"the IPC pipe's owner or DACL changed. Stopping.",
-           ERROR_INVALID_SECURITY_DESCR);
+    // connection, and before the next instance is created. If they changed
+    // (e.g. someone granted another account access or
+    // FILE_CREATE_PIPE_INSTANCE), _NextInstance restores them through
+    // `pipe` and the server serves on; it stops (exits) only if they cannot
+    // be restored.
+    const bool unchanged = _SecurityUnchanged(pipe);
+    if (!_NextInstance(pipe)) {
       _FinalizePipe(pipe);
       return;
     }
-    if (!_NextInstance()) {
+    if (!unchanged) {
+      // This client connected while the DACL was not ours, so it may be
+      // another account's: do not serve it. This user's apps reconnect.
+      _Log(L"dropped a connection made while the IPC pipe's DACL was changed",
+           ERROR_INVALID_SECURITY_DESCR);
       _FinalizePipe(pipe);
-      return;
+      continue;
     }
     const ULONGLONG id = ++last_connection;
     boost::thread th([&handler, &on_disconnect, pipe, id, this] {

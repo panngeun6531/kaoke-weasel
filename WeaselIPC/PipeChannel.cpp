@@ -190,8 +190,13 @@ HANDLE PipeChannelBase::_CreateServerPipe(bool first) {
     ::SetLastError(ERROR_INVALID_SECURITY_DESCR);
     return INVALID_HANDLE_VALUE;
   }
-  DWORD open_mode =
-      PIPE_ACCESS_DUPLEX | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0);
+  // Kaoke (M3): WRITE_DAC and WRITE_OWNER on every instance, so the server
+  // can restore the pipe's owner and DACL through any instance it holds if
+  // same-user code rewrites them (PipeServer::_KeepSecurity). The rights are
+  // granted when the instance is created and a later DACL cannot take them
+  // away. This user's ACE (FA) grants both.
+  DWORD open_mode = PIPE_ACCESS_DUPLEX | WRITE_DAC | WRITE_OWNER |
+                    (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0);
   return ::CreateNamedPipe(pname.c_str(), open_mode,
                            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE |
                                PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
