@@ -11,6 +11,11 @@ CAppModule _Module;
 
 static int Run(LPTSTR lpCmdLine);
 
+// Kaoke (m6): exit code of an elevated start that handed the work to an
+// un-elevated KaokeDeployer.exe through the desktop shell (L1). Run()
+// returns only 0 (done) or 1 (failed, or another deployer is running).
+static constexpr int kExitHandedOff = 2;
+
 int APIENTRY _tWinMain(HINSTANCE hInstance,
                        HINSTANCE hPrevInstance,
                        LPTSTR lpCmdLine,
@@ -47,13 +52,16 @@ int APIENTRY _tWinMain(HINSTANCE hInstance,
   // start (the installer's or KaokeSetup's /deploy) starts this exe again
   // with the same arguments, un-elevated, through the desktop shell, and
   // exits. If that is not possible, it does nothing (exit code 1).
+  // Kaoke (m6): after a hand-off the work runs in the new process, later
+  // and with a result nobody here can see, so the exit code says that
+  // (kExitHandedOff), not "deployed" (0). The installer logs it as such.
   switch (kaoke::RunUnelevated(lpCmdLine, handed_off)) {
     case kaoke::Where::kRunHere:
       break;
     case kaoke::Where::kHandedOff:
       _Module.Term();
       ::CoUninitialize();
-      return 0;
+      return kExitHandedOff;
     default:
       OutputDebugStringW(
           L"KaokeDeployer: elevated and cannot start un-elevated; not "
