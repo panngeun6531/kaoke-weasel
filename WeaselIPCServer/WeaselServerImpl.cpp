@@ -740,17 +740,33 @@ bool PipeServer::_ClientMayControl(HANDLE pipe) {
   // (identification level is enough to read it). Not the client process by
   // PID: that can be reused, and a medium server cannot open an elevated
   // process's token.
-  if (!::ImpersonateNamedPipeClient(pipe))
+  //
+  // A token that cannot be read means refused, whatever the error, also
+  // ERROR_ACCESS_DENIED. That error is not proof of an elevated or SYSTEM
+  // client: the security of the token the pipe captured follows the
+  // client's own token, and a sandboxed client may duplicate its token with
+  // a DACL of its choice and connect while impersonating that copy. Whether
+  // elevated clients are readable is manual test 13E step 5; the log line
+  // below shows the error there.
+  if (!::ImpersonateNamedPipeClient(pipe)) {
+    _Log(L"cannot identify a client; control commands from it are refused",
+         ::GetLastError());
     return false;
+  }
   HANDLE token = NULL;
   const BOOL opened =
       ::OpenThreadToken(::GetCurrentThread(), TOKEN_QUERY, TRUE, &token);
+  const DWORD open_error = opened ? ERROR_SUCCESS : ::GetLastError();
   if (!::RevertToSelf()) {
     // Never go on running as the client.
     ::TerminateProcess(::GetCurrentProcess(), ERROR_CANNOT_IMPERSONATE);
   }
-  if (!opened || token == NULL)
+  if (!opened || token == NULL) {
+    _Log(L"cannot read a client's token; control commands from it are "
+         L"refused",
+         open_error);
     return false;
+  }
   const bool may = TokenSandboxState(token) == 0;
   ::CloseHandle(token);
   return may;
