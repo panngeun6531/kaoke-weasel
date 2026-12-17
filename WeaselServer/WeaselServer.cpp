@@ -24,6 +24,9 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
                      HINSTANCE /*hPrevInstance*/,
                      LPTSTR lpstrCmdLine,
                      int nCmdShow) {
+  // Kaoke (m3): before anything reads the arguments.
+  const bool handed_off = kaoke::TakeHandOffMarker(lpstrCmdLine);
+
   LANGID langId = get_language_id();
   SetThreadUILanguage(langId);
   SetThreadLocale(langId);
@@ -106,7 +109,8 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
   // restart of a running server, and any user-data work (RIME loads the
   // user's YAML and Lua). Only if the whole desktop runs elevated does it
   // serve here; with another account's shell or no shell it does not serve.
-  if (kaoke::RunUnelevated(lpstrCmdLine) != kaoke::Where::kRunHere) {
+  if (kaoke::RunUnelevated(lpstrCmdLine, handed_off) !=
+      kaoke::Where::kRunHere) {
     OutputDebugStringW(
         L"KaokeServer: elevated; handed to the desktop shell or not "
         L"serving.\n");

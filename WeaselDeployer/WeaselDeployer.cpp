@@ -16,6 +16,8 @@ int APIENTRY _tWinMain(HINSTANCE hInstance,
                        LPTSTR lpCmdLine,
                        int nCmdShow) {
   UNREFERENCED_PARAMETER(hPrevInstance);
+  // Kaoke (m3): before anything reads the arguments.
+  const bool handed_off = kaoke::TakeHandOffMarker(lpCmdLine);
 
   LANGID langId = get_language_id();
   SetThreadUILanguage(langId);
@@ -45,7 +47,7 @@ int APIENTRY _tWinMain(HINSTANCE hInstance,
   // start (the installer's or KaokeSetup's /deploy) starts this exe again
   // with the same arguments, un-elevated, through the desktop shell, and
   // exits. If that is not possible, it does nothing (exit code 1).
-  switch (kaoke::RunUnelevated(lpCmdLine)) {
+  switch (kaoke::RunUnelevated(lpCmdLine, handed_off)) {
     case kaoke::Where::kRunHere:
       break;
     case kaoke::Where::kHandedOff:

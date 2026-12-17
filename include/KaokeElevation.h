@@ -10,6 +10,7 @@
 #include <shlobj.h>
 #include <exdisp.h>
 #include <oleauto.h>
+#include <tlhelp32.h>
 #include <string>
 #include <vector>
 #include <WeaselIPC.h>
@@ -214,9 +215,69 @@ enum class Where {
   // Elevated: started again un-elevated through the desktop shell. Exit.
   kHandedOff,
   // Elevated, and the shell cannot start it un-elevated for this user (no
-  // shell, another account's shell, or the start failed). Exit.
+  // shell, another account's shell, the start failed, or this process is
+  // itself the result of a hand-off). Exit.
   kRefused,
 };
+
+// Kaoke (m3): the last argument of a start through the desktop shell, so the
+// started process knows it came from a hand-off and never hands off again.
+constexpr wchar_t kHandOffMarker[] = L"/kaoke-handed-off";
+
+// If `cmdline` ends with kHandOffMarker (alone, or after a space), cuts it
+// off in place and returns true. Call it first in main, so the rest sees the
+// arguments exactly as they were before the hand-off.
+inline bool TakeHandOffMarker(wchar_t* cmdline) {
+  if (cmdline == NULL)
+    return false;
+  const size_t n = ::wcslen(cmdline);
+  const size_t m = ::wcslen(kHandOffMarker);
+  if (n < m || ::wcscmp(cmdline + n - m, kHandOffMarker) != 0)
+    return false;
+  size_t cut = n - m;
+  if (cut > 0) {
+    if (cmdline[cut - 1] != L' ')
+      return false;
+    --cut;
+  }
+  cmdline[cut] = L'\0';
+  return true;
+}
+
+// True if this process's parent is (or was) an explorer.exe, i.e. the shell
+// started this process. Only for the explorer.exe fallback below, which
+// cannot pass kHandOffMarker. A reused parent ID only makes it true more
+// often, which only refuses.
+inline bool StartedByExplorer() {
+  const DWORD me = ::GetCurrentProcessId();
+  HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE)
+    return true;  // unknown: refuse rather than risk a loop
+  DWORD parent = 0;
+  bool found = false;
+  PROCESSENTRY32W entry = {sizeof(entry)};
+  for (BOOL ok = ::Process32FirstW(snap, &entry); ok;
+       ok = ::Process32NextW(snap, &entry)) {
+    if (entry.th32ProcessID == me) {
+      parent = entry.th32ParentProcessID;
+      found = true;
+      break;
+    }
+  }
+  bool explorer = !found;
+  if (found) {
+    entry.dwSize = sizeof(entry);
+    for (BOOL ok = ::Process32FirstW(snap, &entry); ok;
+         ok = ::Process32NextW(snap, &entry)) {
+      if (entry.th32ProcessID == parent) {
+        explorer = ::_wcsicmp(entry.szExeFile, L"explorer.exe") == 0;
+        break;
+      }
+    }
+  }
+  ::CloseHandle(snap);
+  return explorer;
+}
 
 // Kaoke (L1): KaokeServer.exe and KaokeDeployer.exe work on the user's data
 // folder (YAML, Lua through librime-lua, the build folder). Elevated, that
@@ -228,12 +289,26 @@ enum class Where {
 // when the shell itself runs elevated as this user (the whole desktop is
 // elevated) does the work stay here. Sandboxed and unknown levels are
 // refused: the callers reject those first.
-inline Where RunUnelevated(const std::wstring& params) {
+//
+// Loop guard (m3): the start through the shell gets kHandOffMarker as its
+// last argument; `handed_off` says this process got it (TakeHandOffMarker).
+// If such a process is still elevated, e.g. because the exe has the
+// compatibility setting "Run this program as an administrator"
+// (RUNASADMIN), every start through the shell would elevate again and hand
+// off again: it refuses instead and logs why.
+inline Where RunUnelevated(const std::wstring& params, bool handed_off) {
   const Level level = ProcessLevel();
   if (level == Level::kNormal)
     return Where::kRunHere;
   if (level != Level::kElevated)
     return Where::kRefused;
+  if (handed_off) {
+    ::OutputDebugStringW(
+        L"Kaoke: still elevated after the hand-off to the desktop shell "
+        L"(is \"Run this program as an administrator\" set for this exe?); "
+        L"not handing off again.\n");
+    return Where::kRefused;
+  }
   Level shell = Level::kUnknown;
   bool same_user = false;
   if (!DesktopShell(&shell, &same_user) || !same_user)
@@ -248,12 +323,24 @@ inline Where RunUnelevated(const std::wstring& params) {
   if (n == 0 || n >= self.size())
     return Where::kRefused;
   const std::wstring exe(self.data(), n);
-  if (ShellExecuteThroughShell(exe, params))
+  const std::wstring marked =
+      params.empty() ? std::wstring(kHandOffMarker)
+                     : params + L" " + kHandOffMarker;
+  if (ShellExecuteThroughShell(exe, marked))
     return Where::kHandedOff;
   if (!params.empty())
     return Where::kRefused;
   // Without arguments, the same hand-off the installer uses: explorer.exe
-  // passes the file to the running shell, which starts it un-elevated.
+  // passes the file to the running shell, which starts it un-elevated. It
+  // cannot pass kHandOffMarker, so if the shell itself started this elevated
+  // process (RUNASADMIN, or "Run as administrator" from Explorer while the
+  // start above failed), it would only start it elevated again: refuse.
+  if (StartedByExplorer()) {
+    ::OutputDebugStringW(
+        L"Kaoke: elevated, started by Explorer, and the shell start failed; "
+        L"not handing off through explorer.exe (it would elevate again).\n");
+    return Where::kRefused;
+  }
   wchar_t windir[MAX_PATH] = {0};
   const UINT len = ::GetWindowsDirectoryW(windir, MAX_PATH);
   if (len == 0 || len >= MAX_PATH)
