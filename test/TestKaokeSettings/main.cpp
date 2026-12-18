@@ -2,6 +2,7 @@
 #include <windows.h>
 
 #include <cstdio>
+#include <fstream>
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -110,6 +111,42 @@ static void test_dict_load_missing() {
   CHECK(!Dictionary::Load(g_root / L"no-such-file.yaml").has_value());
 }
 
+static void test_dict_load_invalid_utf8() {
+  wchar_t dir[MAX_PATH + 1] = {};
+  DWORD n = ::GetTempPathW(MAX_PATH, dir);
+  CHECK(n > 0 && n < MAX_PATH);
+  std::filesystem::path p =
+      std::filesystem::path(dir) /
+      (L"kaoke-test-" + std::to_wstring(::GetCurrentProcessId()) + L"-" +
+       std::to_wstring(::GetTickCount64()) + L".dict.yaml");
+  {
+    std::ofstream f(p, std::ios::binary);
+    f << "...\n\xC3\x28\t\xFF\xFE\t1\n";  // not valid UTF-8
+  }
+  CHECK(!Dictionary::Load(p).has_value());
+  std::error_code ec;
+  std::filesystem::remove(p, ec);
+}
+
+static void test_suggest_too_long_gives_nothing() {
+  auto d = LoadMini();
+  std::wstring ok;
+  for (int i = 0; i < 100; ++i) ok += L"\u0e94\u0eb5";  // would be 200 units
+  CHECK(SuggestShortWords(d, ok).empty());
+  std::wstring w101(101, L' ');
+  w101 += L"\u0e94\u0eb5";
+  CHECK(SuggestShortWords(d, w101).empty());
+  // Exactly 100 units is still accepted: 98 spaces + a word.
+  std::wstring w100(98, L' ');
+  w100 += L"\u0e94\u0eb5";
+  CHECK(First(SuggestShortWords(d, w100)) == L"d");
+}
+
+static void test_suggest_max_one() {
+  auto d = LoadMini();
+  CHECK(SuggestShortWords(d, L"ຂ້ອຍໄປ", 1) == Words{L"kp"});
+}
+
 static void test_real_dictionary() {
   auto d = Dictionary::Load(g_root / L"schema" / L"lao_karaoke.dict.yaml");
   CHECK(d.has_value());
@@ -134,6 +171,9 @@ int wmain(int argc, wchar_t** argv) {
   test_dict_weight_order();
   test_dict_has_joined_code();
   test_dict_load_missing();
+  test_dict_load_invalid_utf8();
+  test_suggest_too_long_gives_nothing();
+  test_suggest_max_one();
   test_real_dictionary();
   if (g_failures) {
     std::printf("%d check(s) failed\n", g_failures);

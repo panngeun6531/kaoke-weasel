@@ -1,11 +1,16 @@
 #include "KaokeSuggest.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 
 #include <algorithm>
 #include <climits>
 #include <fstream>
+#include <cstdint>
 #include <iterator>
+#include <system_error>
 
 namespace kaoke::settings {
 
@@ -75,9 +80,22 @@ void AddUnique(std::vector<std::wstring>* v, const std::wstring& s) {
 }  // namespace
 
 Dictionary Dictionary::FromUtf8(std::string_view text) {
+  return TryFromUtf8(text).value_or(Dictionary());
+}
+
+std::optional<Dictionary> Dictionary::TryFromUtf8(
+    std::string_view text) noexcept {
+  try {
+    return Parse(text);
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+std::optional<Dictionary> Dictionary::Parse(std::string_view text) {
   Dictionary d;
   std::wstring w;
-  if (!DecodeUtf8(text, &w)) return d;
+  if (!DecodeUtf8(text, &w)) return std::nullopt;
   std::wstring_view all(w);
   if (!all.empty() && all.front() == 0xFEFF) all.remove_prefix(1);
 
@@ -122,7 +140,7 @@ Dictionary Dictionary::FromUtf8(std::string_view text) {
 
     d.words_[std::wstring(word)].push_back(Reading{std::wstring(code), weight});
     d.joined_codes_.insert(StripSpaces(code));
-    d.max_word_length_ = std::max(d.max_word_length_, word.size());
+    d.max_word_length_ = (std::max)(d.max_word_length_, word.size());
   }
 
   for (auto& kv : d.words_) {
@@ -134,13 +152,22 @@ Dictionary Dictionary::FromUtf8(std::string_view text) {
   return d;
 }
 
-std::optional<Dictionary> Dictionary::Load(const std::filesystem::path& path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) return std::nullopt;
-  std::string bytes((std::istreambuf_iterator<char>(in)),
-                    std::istreambuf_iterator<char>());
-  if (in.bad()) return std::nullopt;
-  return FromUtf8(bytes);
+std::optional<Dictionary> Dictionary::Load(
+    const std::filesystem::path& path) noexcept {
+  try {
+    constexpr std::uintmax_t kMaxBytes = 64ull * 1024 * 1024;
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec || size > kMaxBytes) return std::nullopt;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return std::nullopt;
+    std::string bytes((std::istreambuf_iterator<char>(in)),
+                      std::istreambuf_iterator<char>());
+    if (in.bad()) return std::nullopt;
+    return TryFromUtf8(bytes);
+  } catch (...) {
+    return std::nullopt;
+  }
 }
 
 const std::vector<Reading>* Dictionary::Find(std::wstring_view word) const {
@@ -152,9 +179,24 @@ bool Dictionary::HasJoinedCode(std::wstring_view code) const {
   return joined_codes_.count(std::wstring(code)) != 0;
 }
 
+static std::vector<std::wstring> SuggestImpl(const Dictionary& dict,
+                                             std::wstring_view full_word,
+                                             size_t max);
+
 std::vector<std::wstring> SuggestShortWords(const Dictionary& dict,
                                             std::wstring_view full_word,
-                                            size_t max) {
+                                            size_t max) noexcept {
+  try {
+    return SuggestImpl(dict, full_word, max);
+  } catch (...) {
+    return {};
+  }
+}
+
+static std::vector<std::wstring> SuggestImpl(const Dictionary& dict,
+                                             std::wstring_view full_word,
+                                             size_t max) {
+  if (full_word.size() > 100 || max == 0) return {};
   // Longest-match split. Spaces and zero-width spaces only separate.
   std::vector<std::vector<std::wstring>> parts;  // distinct initials per part
   size_t i = 0;
@@ -165,7 +207,7 @@ std::vector<std::wstring> SuggestShortWords(const Dictionary& dict,
       continue;
     }
     const std::vector<Reading>* found = nullptr;
-    size_t len = std::min(dict.MaxWordLength(), full_word.size() - i);
+    size_t len = (std::min)(dict.MaxWordLength(), full_word.size() - i);
     for (; len >= 1; --len) {
       found = dict.Find(full_word.substr(i, len));
       if (found) break;
@@ -188,8 +230,8 @@ std::vector<std::wstring> SuggestShortWords(const Dictionary& dict,
   for (const auto& p : parts) primary += p[0];
   AddUnique(&result, primary);
 
-  for (size_t k = 0; k < parts.size(); ++k) {
-    for (size_t a = 1; a < parts[k].size(); ++a) {
+  for (size_t k = 0; k < parts.size() && result.size() < max; ++k) {
+    for (size_t a = 1; a < parts[k].size() && result.size() < max; ++a) {
       std::wstring s;
       for (size_t j = 0; j < parts.size(); ++j)
         s += (j == k) ? parts[k][a] : parts[j][0];
