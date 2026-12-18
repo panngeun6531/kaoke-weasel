@@ -1,0 +1,19 @@
+# Rime dictionary (test fixture)
+---
+name: mini
+version: "1"
+sort: by_weight
+...
+
+# a comment line inside the rows
+ຮັກ	huk	88
+ຮັກ	hak	353
+ຂ້ອຍ	khoi	131
+ເຈົ້າ	jao	1195
+ສະບາຍດີ	sa bai di	24
+ສະບາຍ	sa bai	40
+ດີ	di	500
+ຫຼາຍ	lai	3158
+ໄປ	bai	5
+ໄປ	pai	10
+ນຳ	nam
