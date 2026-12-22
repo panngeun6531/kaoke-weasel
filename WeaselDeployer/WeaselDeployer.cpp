@@ -6,6 +6,7 @@
 #include <fstream>
 #include "WeaselDeployer.h"
 #include "Configurator.h"
+#include "KaokeCli.h"
 
 CAppModule _Module;
 
@@ -13,7 +14,8 @@ static int Run(LPTSTR lpCmdLine);
 
 // Kaoke (m6): exit code of an elevated start that handed the work to an
 // un-elevated KaokeDeployer.exe through the desktop shell (L1). Run()
-// returns only 0 (done) or 1 (failed, or another deployer is running).
+// returns only 0 (done) or 1 (failed, or another deployer is running), or
+// for the /kaoke-* settings actions also 3 (refused) or 4 (bad input).
 static constexpr int kExitHandedOff = 2;
 
 int APIENTRY _tWinMain(HINSTANCE hInstance,
@@ -94,6 +96,13 @@ int APIENTRY _tWinMain(HINSTANCE hInstance,
 
 static int Run(LPTSTR lpCmdLine) {
   Configurator configurator;
+
+  // Kaoke: the settings actions (/kaoke-*), before the other options. They
+  // start librime only when they deploy (KaokeCli.h).
+  if (IsKaokeCli(lpCmdLine)) {
+    return RunKaokeCli(configurator);
+  }
+
   configurator.Initialize();
 
   if (!wcscmp(L"/?", lpCmdLine) || !wcscmp(L"/help", lpCmdLine)) {

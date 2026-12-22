@@ -1,6 +1,7 @@
 // Unit tests for the Kaoke settings core. Run: TestKaokeSettings.exe <repo-root>
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -10,7 +11,9 @@
 #include <utility>
 #include <vector>
 
+#include "../../WeaselDeployer/kaoke/KaokeActions.h"
 #include "../../WeaselDeployer/kaoke/KaokePhraseFile.h"
+#include "../../WeaselDeployer/kaoke/KaokeSave.h"
 #include "../../WeaselDeployer/kaoke/KaokeSelectKey.h"
 #include "../../WeaselDeployer/kaoke/KaokeSuggest.h"
 
@@ -574,6 +577,15 @@ static void test_yaml_refuses() {
       "patch:\n  x: >+\n    text\n",
       "patch:\n  x: |2+\n    text\n",
       "patch:\n  x: >+1\n    text\n",
+      // L-A: a quote the scan does not open (after a tag or an anchor, or
+      // right after ':') must not hide an open flow collection or a quote
+      // that spans lines.
+      "patch:\n  \"key_binder/bindings/+\":\n    - { when: !!str \"}\", accept: a,\n"
+      "  send: b }\n",
+      "patch:\n  a: { x: !!str \"}\",\nb: 2 }\n",
+      "patch:\n  a: { \"x\":\"}\",\nb: 2 }\n",
+      "patch:\n  a: !!str \"x\n    y\"\n",
+      "patch:\n  a: &anchor 'x\n    y'\n",
   };
   for (const std::string& in : bad) {
     for (SelectKey m : kModes) {
@@ -750,6 +762,383 @@ static void test_yaml_documented_behaviour() {
   CHECK(ApplySelectKey(f.text, SelectKey::kSpace).text == flow);
 }
 
+// ---- save with rollback ----
+
+namespace fs = std::filesystem;
+
+// A new, empty folder under %TEMP% for one test.
+static fs::path FreshDir(const wchar_t* name) {
+  std::error_code ec;
+  const fs::path d = fs::temp_directory_path(ec) /
+                     (L"kaoke-settings-test-" +
+                      std::to_wstring(::GetCurrentProcessId())) /
+                     name;
+  fs::remove_all(d, ec);
+  fs::create_directories(d, ec);
+  CHECK(fs::is_directory(d, ec));
+  return d;
+}
+
+static void Put(const fs::path& p, const std::string& bytes) {
+  std::ofstream f(p, std::ios::binary | std::ios::trunc);
+  f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  f.close();
+  CHECK(!f.fail());
+}
+
+static std::optional<std::string> Get(const fs::path& p) {
+  std::ifstream f(p, std::ios::binary);
+  if (!f) return std::nullopt;
+  return std::string(std::istreambuf_iterator<char>(f),
+                     std::istreambuf_iterator<char>());
+}
+
+static bool Exists(const fs::path& p) {
+  std::error_code ec;
+  return fs::exists(p, ec);
+}
+
+static fs::path Plus(const fs::path& p, const wchar_t* suffix) {
+  fs::path q = p;
+  q += suffix;
+  return q;
+}
+
+// The names of the files in `dir`, sorted.
+static std::vector<std::wstring> Names(const fs::path& dir) {
+  std::vector<std::wstring> v;
+  std::error_code ec;
+  for (fs::directory_iterator it(dir, ec), end; !ec && it != end;
+       it.increment(ec))
+    v.push_back(it->path().filename().wstring());
+  std::sort(v.begin(), v.end());
+  return v;
+}
+
+static void test_save_writes_atomically() {
+  const fs::path dir = FreshDir(L"atomic");
+  const fs::path a = dir / L"a.yaml";
+  Put(a, "old\n");
+  int calls = 0;
+  auto ok = [&calls] {
+    ++calls;
+    return true;
+  };
+  std::vector<FileChange> ch{{a, "new\r\n"}};
+  CHECK(SaveAndDeploy(ch, ok) == SaveOutcome::kSaved);
+  CHECK(calls == 1);
+  CHECK(Get(a) == std::optional<std::string>("new\r\n"));
+  CHECK(Get(Plus(a, L".bak")) == std::optional<std::string>("old\n"));
+  CHECK(!Exists(Plus(a, L".tmp")));
+  // A new file: written, no .bak for it.
+  const fs::path b = dir / L"b.txt";
+  calls = 0;
+  std::vector<FileChange> nb{{b, "x\n"}};
+  CHECK(SaveAndDeploy(nb, ok) == SaveOutcome::kSaved);
+  CHECK(calls == 1);
+  CHECK(Get(b) == std::optional<std::string>("x\n"));
+  CHECK(!Exists(Plus(b, L".bak")) && !Exists(Plus(b, L".tmp")));
+  // A .tmp left behind by an earlier failure is replaced, not appended to;
+  // the old .bak is overwritten.
+  Put(Plus(a, L".tmp"), "junk junk junk junk");
+  calls = 0;
+  std::vector<FileChange> z{{a, "z"}};
+  CHECK(SaveAndDeploy(z, ok) == SaveOutcome::kSaved);
+  CHECK(calls == 1);
+  CHECK(Get(a) == std::optional<std::string>("z"));
+  CHECK(Get(Plus(a, L".bak")) == std::optional<std::string>("new\r\n"));
+  CHECK(!Exists(Plus(a, L".tmp")));
+  // An empty file is a file.
+  std::vector<FileChange> e{{a, ""}};
+  CHECK(SaveAndDeploy(e, ok) == SaveOutcome::kSaved);
+  CHECK(Get(a) == std::optional<std::string>(""));
+}
+
+static void test_save_restores_on_deploy_failure() {
+  const fs::path dir = FreshDir(L"restore");
+  const fs::path a = dir / L"a.yaml";
+  const fs::path b = dir / L"b.txt";
+  Put(a, "A old\n");
+  Put(b, "B old\r\n");
+  const std::vector<FileChange> ch{{a, "A new\n"}, {b, "B new\n"}};
+  int n = 0;
+  CHECK(SaveAndDeploy(ch, [&n] { return ++n > 1; }) ==
+        SaveOutcome::kDeployFailedRestored);
+  CHECK(n == 2);
+  CHECK(Get(a) == std::optional<std::string>("A old\n"));
+  CHECK(Get(b) == std::optional<std::string>("B old\r\n"));
+  CHECK(Get(Plus(a, L".bak")) == std::optional<std::string>("A old\n"));
+  CHECK(Get(Plus(b, L".bak")) == std::optional<std::string>("B old\r\n"));
+  CHECK(!Exists(Plus(a, L".tmp")) && !Exists(Plus(b, L".tmp")));
+  // The second deploy fails too: kRestoreFailed, the files are still back.
+  n = 0;
+  CHECK(SaveAndDeploy(ch, [&n] {
+          ++n;
+          return false;
+        }) == SaveOutcome::kRestoreFailed);
+  CHECK(n == 2);
+  CHECK(Get(a) == std::optional<std::string>("A old\n"));
+  CHECK(Get(b) == std::optional<std::string>("B old\r\n"));
+  // A deploy that throws counts as failed.
+  n = 0;
+  CHECK(SaveAndDeploy(ch, [&n]() -> bool {
+          if (++n == 1) throw 1;
+          return true;
+        }) == SaveOutcome::kDeployFailedRestored);
+  CHECK(n == 2);
+  CHECK(Get(a) == std::optional<std::string>("A old\n"));
+}
+
+static void test_save_absent_file_removed_on_failure() {
+  const fs::path dir = FreshDir(L"absent");
+  const fs::path c = dir / L"c.txt";
+  const std::vector<FileChange> ch{{c, "new\n"}};
+  int n = 0;
+  CHECK(SaveAndDeploy(ch, [&n] { return ++n > 1; }) ==
+        SaveOutcome::kDeployFailedRestored);
+  CHECK(n == 2);
+  CHECK(!Exists(c));
+  CHECK(!Exists(Plus(c, L".bak")) && !Exists(Plus(c, L".tmp")));
+  CHECK(Names(dir).empty());
+}
+
+static void test_save_skips_unchanged() {
+  const fs::path dir = FreshDir(L"unchanged");
+  const fs::path a = dir / L"a.yaml";
+  const fs::path b = dir / L"b.txt";
+  Put(a, "same\n");
+  int calls = 0;
+  auto ok = [&calls] {
+    ++calls;
+    return true;
+  };
+  const std::vector<FileChange> same{{a, "same\n"}};
+  CHECK(SaveAndDeploy(same, ok) == SaveOutcome::kSaved);
+  CHECK(calls == 0);
+  CHECK(!Exists(Plus(a, L".bak")));
+  CHECK(SaveAndDeploy({}, ok) == SaveOutcome::kSaved);
+  CHECK(calls == 0);
+  // Only the changed file is written and backed up.
+  Put(b, "b\n");
+  const std::vector<FileChange> mixed{{a, "same\n"}, {b, "b2\n"}};
+  CHECK(SaveAndDeploy(mixed, ok) == SaveOutcome::kSaved);
+  CHECK(calls == 1);
+  CHECK(!Exists(Plus(a, L".bak")));
+  CHECK(Get(b) == std::optional<std::string>("b2\n"));
+  CHECK(Get(Plus(b, L".bak")) == std::optional<std::string>("b\n"));
+}
+
+static void test_save_write_failure_undoes() {
+  const fs::path dir = FreshDir(L"writefail");
+  const fs::path a = dir / L"a.yaml";
+  Put(a, "old\n");
+  int calls = 0;
+  auto ok = [&calls] {
+    ++calls;
+    return true;
+  };
+  // The second file's folder does not exist: the first write is undone.
+  const fs::path missing = dir / L"no-such-folder" / L"x.txt";
+  const std::vector<FileChange> ch{{a, "new\n"}, {missing, "x"}};
+  CHECK(SaveAndDeploy(ch, ok) == SaveOutcome::kWriteFailed);
+  CHECK(calls == 0);
+  CHECK(Get(a) == std::optional<std::string>("old\n"));
+  CHECK(!Exists(missing) && !Exists(Plus(a, L".tmp")));
+  // A folder where a file should be: refused before anything is written.
+  const fs::path folder = dir / L"folder";
+  std::error_code ec;
+  fs::create_directory(folder, ec);
+  const fs::path c = dir / L"c.txt";
+  const std::vector<FileChange> ch2{{c, "c\n"}, {folder, "x"}};
+  CHECK(SaveAndDeploy(ch2, ok) == SaveOutcome::kWriteFailed);
+  CHECK(calls == 0);
+  CHECK(!Exists(c));
+  CHECK(fs::is_directory(folder, ec));
+}
+
+static void test_read_file_capped() {
+  const fs::path dir = FreshDir(L"read");
+  const fs::path p = dir / L"f.txt";
+  Put(p, "12345");
+  std::string s = "stale";
+  CHECK(ReadFileCapped(p, 5, &s) == ReadStatus::kOk && s == "12345");
+  CHECK(ReadFileCapped(p, 4, &s) == ReadStatus::kTooBig && s.empty());
+  CHECK(ReadFileCapped(dir / L"none", 4, &s) == ReadStatus::kAbsent);
+  CHECK(ReadFileCapped(dir / L"nodir" / L"x", 4, &s) == ReadStatus::kAbsent);
+  CHECK(ReadFileCapped(dir, 4, &s) == ReadStatus::kFailed);
+  Put(p, "");
+  s = "stale";
+  CHECK(ReadFileCapped(p, 0, &s) == ReadStatus::kOk && s.empty());
+}
+
+// ---- /kaoke-* actions (fake deploy) ----
+
+static ActionPaths MakeActionDirs(const wchar_t* name) {
+  const fs::path root = FreshDir(name);
+  ActionPaths p{root / L"user", root / L"shared"};
+  std::error_code ec;
+  fs::create_directories(p.user_dir, ec);
+  fs::create_directories(p.shared_dir, ec);
+  fs::copy_file(g_root / L"weasel" / L"test" / L"TestKaokeSettings" /
+                    L"testdata" / L"mini.dict.yaml",
+                p.shared_dir / L"lao_karaoke.dict.yaml", ec);
+  CHECK(!ec);
+  return p;
+}
+
+static int Act(const ActionPaths& p, const std::vector<std::wstring>& args,
+               int* deploys) {
+  return RunSettingsAction(args, p, [deploys] {
+    ++*deploys;
+    return true;
+  });
+}
+
+static void test_action_bad_arguments() {
+  const ActionPaths p = MakeActionDirs(L"args");
+  const std::wstring out = (p.user_dir / L"out.txt").wstring();
+  const std::vector<std::vector<std::wstring>> bad = {
+      {},
+      {L"/kaoke-nope"},
+      {L"/kaoke-handed-off"},
+      {L"/KAOKE-SELECT-KEY", L"enter"},
+      {L"/kaoke-select-key"},
+      {L"/kaoke-select-key", L"Enter"},
+      {L"/kaoke-select-key", L"tab"},
+      {L"/kaoke-select-key", L" enter"},
+      {L"/kaoke-select-key", L"enter", L"space"},
+      {L"/kaoke-add-phrase", L"khj"},
+      {L"/kaoke-add-phrase", L"khj", L"ຂ້ອຍ", L"x"},
+      {L"/kaoke-add-phrase", L"KHJ", L"ຂ້ອຍ"},
+      {L"/kaoke-add-phrase", L"k j", L"ຂ້ອຍ"},
+      {L"/kaoke-add-phrase", L"", L"ຂ້ອຍ"},
+      {L"/kaoke-add-phrase", L"khj", L"ຂ້ອຍ\tx"},
+      {L"/kaoke-add-phrase", L"khj", L"ຂ້ອຍ\nx"},
+      {L"/kaoke-add-phrase", L"khj", L""},
+      {L"/kaoke-add-phrase", L"khj", Rep(L'a', 101)},
+      {L"/kaoke-suggest", L"ຂ້ອຍ"},
+      {L"/kaoke-suggest", L"ຂ້ອຍ", L"relative.txt"},
+      {L"/kaoke-suggest", L"ຂ້ອຍ", L""},
+      {L"/kaoke-suggest", L"ຂ້ອຍ\r", out},
+  };
+  int deploys = 0;
+  for (const auto& args : bad) CHECK(Act(p, args, &deploys) == kExitBadInput);
+  CHECK(deploys == 0);
+  CHECK(Names(p.user_dir).empty());
+}
+
+static void test_action_select_key() {
+  const ActionPaths p = MakeActionDirs(L"selectkey");
+  const fs::path custom = p.user_dir / L"lao_karaoke.custom.yaml";
+  const std::wstring sel = L"/kaoke-select-key";
+  int deploys = 0;
+  // Space with no file: nothing is written and nothing deployed.
+  CHECK(Act(p, {sel, L"space"}, &deploys) == kExitDone);
+  CHECK(deploys == 0 && !Exists(custom) && Names(p.user_dir).empty());
+  // Enter on a hand-written file.
+  const std::string hand = "# my note\npatch:\n  \"menu/page_size\": 7\n";
+  Put(custom, hand);
+  CHECK(Act(p, {sel, L"enter"}, &deploys) == kExitDone);
+  CHECK(deploys == 1);
+  CHECK(Get(custom) == std::optional<std::string>(
+                           "# my note\npatch:\n  " + kProc +
+                           "\n  \"menu/page_size\": 7\n  " + kKey + "\n    " +
+                           kEnterE + "\n"));
+  CHECK(Get(Plus(custom, L".bak")) == std::optional<std::string>(hand));
+  CHECK(!Exists(Plus(custom, L".tmp")));
+  // Enter again: no change, no deploy.
+  CHECK(Act(p, {sel, L"enter"}, &deploys) == kExitDone);
+  CHECK(deploys == 1);
+  // Space: the hand text, byte for byte.
+  CHECK(Act(p, {sel, L"space"}, &deploys) == kExitDone);
+  CHECK(deploys == 2);
+  CHECK(Get(custom) == std::optional<std::string>(hand));
+  // A file the editor cannot read: exit 3, unchanged, no deploy.
+  const std::string flow = "patch: {\"menu/page_size\": 7}\n";
+  Put(custom, flow);
+  CHECK(Act(p, {sel, L"enter"}, &deploys) == kExitRefused);
+  CHECK(deploys == 2 && Get(custom) == std::optional<std::string>(flow));
+  // Too big to read: exit 3, unchanged.
+  const std::string big(kMaxUserFileBytes + 1, '#');
+  Put(custom, big);
+  CHECK(Act(p, {sel, L"both"}, &deploys) == kExitRefused);
+  CHECK(deploys == 2 && Get(custom) == std::optional<std::string>(big));
+  // The deploy fails: the file is put back and the exit code is 1.
+  Put(custom, hand);
+  int n = 0;
+  CHECK(RunSettingsAction({sel, L"both"}, p, [&n] { return ++n > 1; }) ==
+        kExitFailed);
+  CHECK(n == 2 && Get(custom) == std::optional<std::string>(hand));
+  // No file and Both: the file is created; a failed deploy removes it again.
+  std::error_code ec;
+  fs::remove(custom, ec);
+  n = 0;
+  CHECK(RunSettingsAction({sel, L"both"}, p, [&n] { return ++n > 1; }) ==
+        kExitFailed);
+  CHECK(n == 2 && !Exists(custom));
+}
+
+static void test_action_add_phrase() {
+  const ActionPaths p = MakeActionDirs(L"addphrase");
+  const fs::path phrase = p.user_dir / L"lao_karaoke_custom_phrase.txt";
+  const std::wstring add = L"/kaoke-add-phrase";
+  int deploys = 0;
+  CHECK(Act(p, {add, L"khj", L"ຂ້ອຍຮັກເຈົ້າ"}, &deploys) == kExitDone);
+  CHECK(deploys == 1);
+  CHECK(Get(phrase) == std::optional<std::string>("ຂ້ອຍຮັກເຈົ້າ\tkhj\n"));
+  CHECK(Act(p, {add, L"sbd", L"ສະບາຍດີ"}, &deploys) == kExitDone);
+  CHECK(deploys == 2);
+  CHECK(Get(phrase) ==
+        std::optional<std::string>("ຂ້ອຍຮັກເຈົ້າ\tkhj\nສະບາຍດີ\tsbd\n"));
+  CHECK(Get(Plus(phrase, L".bak")) ==
+        std::optional<std::string>("ຂ້ອຍຮັກເຈົ້າ\tkhj\n"));
+  // Invalid input: exit 4, the file is unchanged.
+  const std::optional<std::string> before = Get(phrase);
+  CHECK(Act(p, {add, L"KHJ", L"ຂ້ອຍ"}, &deploys) == kExitBadInput);
+  CHECK(Act(p, {add, L"khj", L"ຂ້ອຍ\tເຈົ້າ"}, &deploys) == kExitBadInput);
+  CHECK(deploys == 2 && Get(phrase) == before);
+  // Not UTF-8, or too big: exit 3, unchanged, no deploy.
+  const std::string bad("ok\tx\n\xff\xfe\n");
+  Put(phrase, bad);
+  CHECK(Act(p, {add, L"khj", L"ຂ້ອຍ"}, &deploys) == kExitRefused);
+  CHECK(deploys == 2 && Get(phrase) == std::optional<std::string>(bad));
+  const std::string big(kMaxUserFileBytes + 1, '#');
+  Put(phrase, big);
+  CHECK(Act(p, {add, L"khj", L"ຂ້ອຍ"}, &deploys) == kExitRefused);
+  CHECK(deploys == 2 && Get(phrase) == std::optional<std::string>(big));
+  // A failed deploy puts the old file back.
+  Put(phrase, "# mine\r\n");
+  int n = 0;
+  CHECK(RunSettingsAction({add, L"khj", L"ຂ້ອຍ"}, p,
+                          [&n] { return ++n > 1; }) == kExitFailed);
+  CHECK(n == 2 && Get(phrase) == std::optional<std::string>("# mine\r\n"));
+}
+
+static void test_action_suggest() {
+  const ActionPaths p = MakeActionDirs(L"suggest");
+  const fs::path out = p.user_dir / L"s.txt";
+  const std::wstring sug = L"/kaoke-suggest";
+  int deploys = 0;
+  CHECK(Act(p, {sug, L"ຂ້ອຍຮັກເຈົ້າ", out.wstring()}, &deploys) == kExitDone);
+  CHECK(Get(out) == std::optional<std::string>("khj\n"));
+  CHECK(Act(p, {sug, L"ສະບາຍດີຫຼາຍ", out.wstring()}, &deploys) == kExitDone);
+  CHECK(Get(out) == std::optional<std::string>("sbdl\n"));
+  CHECK(Act(p, {sug, L"ຂ້ອຍໄປ", out.wstring()}, &deploys) == kExitDone);
+  CHECK(Get(out) == std::optional<std::string>("kp\nkb\n"));
+  // Nothing to suggest: an empty file.
+  CHECK(Act(p, {sug, L"xyz", out.wstring()}, &deploys) == kExitDone);
+  CHECK(Get(out) == std::optional<std::string>(""));
+  // It deploys nothing and writes only the out-file.
+  CHECK(deploys == 0);
+  CHECK(Names(p.user_dir) == std::vector<std::wstring>{L"s.txt"});
+  // No dictionary: exit 1.
+  std::error_code ec;
+  fs::remove(p.shared_dir / L"lao_karaoke.dict.yaml", ec);
+  const fs::path out2 = p.user_dir / L"t.txt";
+  CHECK(Act(p, {sug, L"ຂ້ອຍ", out2.wstring()}, &deploys) == kExitFailed);
+  CHECK(!Exists(out2));
+}
+
 int wmain(int argc, wchar_t** argv) {
   if (argc < 2) {
     std::printf("usage: TestKaokeSettings <repo-root>\n");
@@ -794,6 +1183,23 @@ int wmain(int argc, wchar_t** argv) {
   test_yaml_no_patch_and_unterminated();
   test_yaml_line_endings();
   test_yaml_documented_behaviour();
+  test_save_writes_atomically();
+  test_save_restores_on_deploy_failure();
+  test_save_absent_file_removed_on_failure();
+  test_save_skips_unchanged();
+  test_save_write_failure_undoes();
+  test_read_file_capped();
+  test_action_bad_arguments();
+  test_action_select_key();
+  test_action_add_phrase();
+  test_action_suggest();
+  {
+    std::error_code ec;
+    fs::remove_all(fs::temp_directory_path(ec) /
+                       (L"kaoke-settings-test-" +
+                        std::to_wstring(::GetCurrentProcessId())),
+                   ec);
+  }
   if (g_failures) {
     std::printf("%d check(s) failed\n", g_failures);
     return 1;

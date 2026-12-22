@@ -205,22 +205,41 @@ bool QuoteStarts(std::string_view body, size_t i, char prev) {
 struct Scan {
   bool open_quote = false;  // a quoted scalar is not closed on this line
   bool open_flow = false;   // a '[' or '{' is not closed on this line
+  bool odd_quote = false;   // a quote the scan cannot place (see below)
   size_t end = 0;           // end of the content before any comment, trimmed
 };
 
 Scan ScanContent(std::string_view body, size_t from) {
   Scan s;
   char prev = 0;
+  char tok = 0;       // first character of the current space-separated token
+  char prev_tok = 0;  // first character of the token before it
   int depth = 0;
   size_t end = body.size();
   for (size_t i = from; i < body.size(); ++i) {
     const char c = body[i];
     if (IsSpace(c)) continue;
+    const bool tok_start = i == 0 || IsSpace(body[i - 1]);
+    if (tok_start) {
+      prev_tok = tok;
+      tok = c;
+    }
     if (c == '#' && (i == 0 || IsSpace(body[i - 1]))) {
       end = i;
       break;
     }
-    if ((c == '"' || c == '\'') && QuoteStarts(body, i, prev)) {
+    if ((c == '"' || c == '\'') && !QuoteStarts(body, i, prev)) {
+      // L-A: a quote QuoteStarts does not open may still open a quoted
+      // scalar: after a tag or an anchor ("!!str \"x\"", "&a 'x'"), or right
+      // after ':' in a flow collection ("{ \"k\":\"v\" }"). Its contents
+      // could then hide a ']' or '}', or a quote spanning lines. Refuse:
+      // inside brackets, and after a token starting with '!' or '&'.
+      const char lead = tok_start ? prev_tok : tok;
+      if (depth > 0 || lead == '!' || lead == '&') {
+        s.odd_quote = true;
+        return s;
+      }
+    } else if (c == '"' || c == '\'') {
       const size_t close = SkipQuoted(body, i);
       if (close == npos) {
         s.open_quote = true;
@@ -330,6 +349,8 @@ const wchar_t* SplitLines(std::string_view text, Doc* d) {
 // Sorts one content line: quotes, brackets and block scalars.
 const wchar_t* ScanContentLine(const Line& ln, size_t* scalar_parent) {
   const Scan s = ScanContent(ln.body, ln.indent);
+  if (s.odd_quote)
+    return L"a quoted value follows a tag, an anchor or another value";
   if (s.open_quote) return L"a quoted value spans more than one line";
   if (s.open_flow) return L"a bracketed list or map spans more than one line";
   const Header h = BlockScalarHeader(ln.body, ln.indent, s.end);

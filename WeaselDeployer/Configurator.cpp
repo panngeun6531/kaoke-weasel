@@ -13,6 +13,7 @@
 #include <rime_api.h>
 #include <rime_levers_api.h>
 #pragma warning(default : 4005)
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include "WeaselDeployer.h"
@@ -153,6 +154,61 @@ int Configurator::UpdateWorkspace(bool report_errors) {
     client.EndMaintenance();
   }
   return 0;
+}
+
+// Kaoke: the deployed schema the settings window depends on opens and is
+// lao_karaoke.
+static bool KaokeSchemaOpens(RimeApi* rime) {
+  RimeConfig config = {0};
+  if (!rime->schema_open("lao_karaoke", &config)) {
+    LOG(ERROR) << "lao_karaoke schema does not open after the deploy.";
+    return false;
+  }
+  const char* id = rime->config_get_cstring(&config, "schema/schema_id");
+  const bool ok = id != NULL && strcmp(id, "lao_karaoke") == 0;
+  rime->config_close(&config);
+  if (!ok)
+    LOG(ERROR) << "deployed lao_karaoke schema has no matching schema_id.";
+  return ok;
+}
+
+bool Configurator::DeployAndVerify() {
+  HANDLE hMutex = CreateMutex(NULL, TRUE, L"KaokeTypingDeployerMutex");
+  if (!hMutex) {
+    LOG(ERROR) << "Error creating KaokeTypingDeployerMutex.";
+    return false;
+  }
+  if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    LOG(WARNING) << "another deployer process is running; aborting operation.";
+    CloseHandle(hMutex);
+    return false;
+  }
+
+  weasel::Client client;
+  if (client.Connect()) {
+    LOG(INFO) << "Turning WeaselServer into maintenance mode.";
+    client.StartMaintenance();
+  }
+
+  bool ok = false;
+  {
+    RimeApi* rime = rime_get_api();
+    // initialize default config, preset schemas
+    const Bool deployed = rime->deploy();
+    // initialize weasel config
+    rime->deploy_config_file("weasel.yaml", "config_version");
+    if (!deployed)
+      LOG(ERROR) << "deploy failed.";
+    ok = deployed && KaokeSchemaOpens(rime);
+  }
+
+  CloseHandle(hMutex);  // should be closed before resuming service.
+
+  if (client.Connect()) {
+    LOG(INFO) << "Resuming service.";
+    client.EndMaintenance();
+  }
+  return ok;
 }
 
 int Configurator::DictManagement() {
