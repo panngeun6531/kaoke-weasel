@@ -9,7 +9,13 @@ class Configurator {
   explicit Configurator();
 
   void Initialize();
+  // installing == false (tray Settings): the Kaoke settings window.
+  // installing == true (/install): the first-run dialogs, as before.
   int Run(bool installing);
+  // Kaoke: the style dialog (UIStyleSettingsDialog), for the settings
+  // window's Style button. True when the style was saved through levers;
+  // the change takes effect at the next deploy.
+  bool ConfigureStyle();
   int UpdateWorkspace(bool report_errors = false);
   // Kaoke: UpdateWorkspace for the settings save (R1). No message boxes.
   // True only if rime's deploy() succeeded and the deployed lao_karaoke
@@ -26,4 +32,7 @@ class Configurator {
   // maintenance mode, runs `work`, releases the mutex, then resumes the
   // service. Shows no message boxes. kNoMutex/kBusy: `work` did not run.
   DeployerLock WithDeployerMutex(int retries, const std::function<void()>& work);
+  // Kaoke: shows KaokeSettingsDialog. False if it could not be shown.
+  // *style_pending: a style was saved that no deploy has applied yet.
+  bool ShowKaokeSettings(bool* style_pending);
 };

@@ -7,10 +7,12 @@
 #include "WeaselDeployer.h"
 #include "Configurator.h"
 #include "KaokeCli.h"
+#include "kaoke/KaokeSettingsModel.h"
 
 CAppModule _Module;
 
 static int Run(LPTSTR lpCmdLine);
+static bool ShowOpenSettingsWindow(LPCTSTR lpCmdLine);
 
 // Kaoke (m6): exit code of an elevated start that handed the work to an
 // un-elevated KaokeDeployer.exe through the desktop shell (L1). Run()
@@ -80,7 +82,9 @@ int APIENTRY _tWinMain(HINSTANCE hInstance,
   if (!hMutex) {
     ret = 1;
   } else if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    ret = 1;
+    // Kaoke (R7): Settings again while the settings window is open brings
+    // that window to the front instead of opening a second one.
+    ret = ShowOpenSettingsWindow(lpCmdLine) ? 0 : 1;
   } else {
     ret = Run(lpCmdLine);
   }
@@ -92,6 +96,26 @@ int APIENTRY _tWinMain(HINSTANCE hInstance,
   ::CoUninitialize();
 
   return ret;
+}
+
+// Kaoke (R7): for Settings (no arguments) while another KaokeDeployer.exe
+// holds the exclusive mutex: if that one shows the settings window, restore
+// it and bring it (or the dialog it has open) to the front. False if the
+// arguments are not empty or there is no such window.
+static bool ShowOpenSettingsWindow(LPCTSTR lpCmdLine) {
+  if (lpCmdLine == NULL)
+    return false;
+  while (*lpCmdLine == L' ' || *lpCmdLine == L'\t')
+    ++lpCmdLine;
+  if (*lpCmdLine != L'\0')
+    return false;
+  HWND window = ::FindWindowW(NULL, kaoke::settings::kSettingsTitle);
+  if (window == NULL)
+    return false;
+  ::ShowWindow(window, SW_RESTORE);
+  HWND front = ::GetLastActivePopup(window);
+  ::SetForegroundWindow(front != NULL ? front : window);
+  return true;
 }
 
 static int Run(LPTSTR lpCmdLine) {

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,21 @@ constexpr int kExitBadInput = 4;  // bad arguments or invalid input
 // Largest user file the actions read (lao_karaoke.custom.yaml and
 // lao_karaoke_custom_phrase.txt); a bigger one is refused (exit 3).
 constexpr size_t kMaxUserFileBytes = 4u * 1024u * 1024u;
+
+// The user files (in WeaselUserDataPath()) and the shared dictionaries (in
+// WeaselSharedDataPath()), by name. R10: always joined to one of those
+// absolute folders, never looked up in the current folder or PATH.
+inline constexpr wchar_t kCustomYaml[] = L"lao_karaoke.custom.yaml";
+inline constexpr wchar_t kPhraseTxt[] = L"lao_karaoke_custom_phrase.txt";
+inline constexpr wchar_t kDictYaml[] = L"lao_karaoke.dict.yaml";
+inline constexpr wchar_t kAbbrevDictYaml[] = L"lao_karaoke_abbrev.dict.yaml";
+
+// A user file's bytes, or "" if it is absent, read with the
+// kMaxUserFileBytes cap. On failure nullopt, and `*code` is the exit code:
+// kExitRefused if the file is too big, kExitFailed if it cannot be read.
+// Shared by the actions and the settings window.
+std::optional<std::string> ReadUserFile(const std::filesystem::path& path,
+                                        int* code);
 
 struct ActionPaths {
   std::filesystem::path user_dir;    // WeaselUserDataPath()

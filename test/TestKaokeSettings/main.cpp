@@ -16,6 +16,7 @@
 #include "../../WeaselDeployer/kaoke/KaokePhraseFile.h"
 #include "../../WeaselDeployer/kaoke/KaokeSave.h"
 #include "../../WeaselDeployer/kaoke/KaokeSelectKey.h"
+#include "../../WeaselDeployer/kaoke/KaokeSettingsModel.h"
 #include "../../WeaselDeployer/kaoke/KaokeSuggest.h"
 
 using namespace kaoke::settings;
@@ -1282,6 +1283,247 @@ static void test_action_suggest() {
   CHECK(!Exists(out2));
 }
 
+// ---- the settings window's logic (KaokeSettingsModel) ----
+
+static bool Has(const std::wstring& text, const std::wstring& part) {
+  return text.find(part) != std::wstring::npos;
+}
+
+static void test_window_title_and_labels() {
+  // The literal compiles to the pinned text (en dash, Lao), whatever the
+  // source encoding handling: R7 finds the window by it.
+  CHECK(std::wstring(kSettingsTitle) ==
+        L"Kaoke Typing \u2013 \u0e95\u0eb1\u0ec9\u0e87\u0e84\u0ec8\u0eb2");
+  CHECK(std::wstring(kMessageTitle) != std::wstring(kSettingsTitle));
+  CHECK(std::wstring(kColumnShortWord) ==
+        L"\u0e84\u0eb3\u0eab\u0e8d\u0ecd\u0ec9 / Short word");
+  CHECK(std::wstring(kColumnFullWord) ==
+        L"\u0e84\u0eb3\u0ec0\u0e95\u0eb1\u0ea1 / Full word");
+}
+
+static void test_window_load_states() {
+  const fs::path dir = FreshDir(L"window-load");
+  const fs::path custom = dir / L"lao_karaoke.custom.yaml";
+  const fs::path phrase = dir / L"lao_karaoke_custom_phrase.txt";
+  // No files: both usable, Space, an empty list.
+  SettingsState s = LoadSettings(dir);
+  CHECK(!s.custom.refused && !s.phrase.refused);
+  CHECK(s.mode == SelectKey::kSpace && s.custom.bytes.empty());
+  CHECK(s.phrases.has_value() && s.phrases->Entries().empty());
+  CHECK(s.custom.path == custom && s.phrase.path == phrase);
+  CHECK(RefusalStatus(s).empty());
+  CHECK(Names(dir).empty());  // opening writes nothing
+  // The file's mode.
+  Put(custom, ApplySelectKey("# mine\n", SelectKey::kBoth).text);
+  Put(phrase, "\xe0\xba\x82\xe0\xba\xad\xe0\xba\x8d\tkhoi\n");
+  s = LoadSettings(dir);
+  CHECK(!s.custom.refused && s.mode == SelectKey::kBoth);
+  CHECK(s.phrases.has_value() && s.phrases->Entries().size() == 1);
+  // R2: a custom file the editor does not understand: refused with a
+  // reason; the phrase part still works.
+  Put(custom, "patch: {\n");
+  s = LoadSettings(dir);
+  CHECK(s.custom.refused && !s.custom.reason.empty());
+  CHECK(!s.phrase.refused && s.phrases.has_value());
+  CHECK(Has(RefusalStatus(s), L"lao_karaoke.custom.yaml"));
+  CHECK(!Has(RefusalStatus(s), L"lao_karaoke_custom_phrase.txt"));
+  // Invalid UTF-8 and over the cap: refused.
+  Put(custom, "patch:\n  \"menu/page_size\": \xff\n");
+  s = LoadSettings(dir);
+  CHECK(s.custom.refused && !s.custom.reason.empty());
+  Put(custom, std::string(kMaxUserFileBytes + 1, '#'));
+  s = LoadSettings(dir);
+  CHECK(s.custom.refused && Has(s.custom.reason, L"4 MiB"));
+  fs::remove(custom);
+  // The phrase file: invalid UTF-8, over the cap, a folder in its place.
+  Put(phrase, "\xff\tkhj\n");
+  s = LoadSettings(dir);
+  CHECK(s.phrase.refused && !s.phrases.has_value() && !s.custom.refused);
+  CHECK(Has(RefusalStatus(s), L"lao_karaoke_custom_phrase.txt"));
+  Put(phrase, std::string(kMaxUserFileBytes + 1, '#'));
+  s = LoadSettings(dir);
+  CHECK(s.phrase.refused && !s.phrases.has_value());
+  fs::remove(phrase);
+  std::error_code ec;
+  fs::create_directories(phrase, ec);
+  s = LoadSettings(dir);
+  CHECK(s.phrase.refused && !s.phrases.has_value() && !s.phrase.reason.empty());
+  fs::remove_all(phrase, ec);
+}
+
+static void test_window_build_changes() {
+  const fs::path dir = FreshDir(L"window-build");
+  const fs::path custom = dir / L"lao_karaoke.custom.yaml";
+  // An unterminated last line: the same mode writes nothing (T4-c).
+  Put(custom, "# mine");
+  SettingsState s = LoadSettings(dir);
+  std::vector<FileChange> ch{{custom, "stale"}};
+  CHECK(BuildChanges(s, SelectKey::kSpace, s.phrases, &ch) && ch.empty());
+  // A new mode: only the custom file.
+  CHECK(BuildChanges(s, SelectKey::kEnter, s.phrases, &ch) && ch.size() == 1);
+  CHECK(ch.size() == 1 && ch[0].path == custom &&
+        ch[0].bytes == ApplySelectKey("# mine", SelectKey::kEnter).text);
+  // A refused custom file is never in the changes, whatever the mode.
+  Put(custom, "patch: {\n");
+  s = LoadSettings(dir);
+  CHECK(BuildChanges(s, SelectKey::kBoth, s.phrases, &ch) && ch.empty());
+  // A refused phrase file is never in the changes either.
+  fs::remove(custom);
+  Put(dir / L"lao_karaoke_custom_phrase.txt", "\xff\n");
+  s = LoadSettings(dir);
+  std::optional<PhraseFile> edited = PhraseFile::Parse("");
+  CHECK(edited.has_value() && edited->Add(L"ຂ້ອຍ", L"khoi"));
+  CHECK(BuildChanges(s, SelectKey::kSpace, edited, &ch) && ch.empty());
+}
+
+static void test_window_save() {
+  const fs::path dir = FreshDir(L"window-save");
+  const fs::path custom = dir / L"lao_karaoke.custom.yaml";
+  const fs::path phrase = dir / L"lao_karaoke_custom_phrase.txt";
+  int deploys = 0;
+  auto ok = [&deploys] {
+    ++deploys;
+    return true;
+  };
+  // Nothing changed: no write, no deploy, no file created.
+  SettingsState s = LoadSettings(dir);
+  CHECK(SaveSettings(s, s.mode, s.phrases, ok) == SettingsSave::kSaved);
+  CHECK(deploys == 0 && Names(dir).empty());
+  // A mode and a shortcut: both written, one deploy.
+  std::optional<PhraseFile> edited = s.phrases;
+  CHECK(edited->Add(L"ຂ້ອຍຮັກເຈົ້າ", L"khj"));
+  CHECK(SaveSettings(s, SelectKey::kEnter, edited, ok) == SettingsSave::kSaved);
+  CHECK(deploys == 1);
+  CHECK(Get(custom) ==
+        std::optional<std::string>(ApplySelectKey("", SelectKey::kEnter).text));
+  CHECK(Get(phrase) == std::optional<std::string>(edited->Serialize()));
+  // The deploy fails once: the files are put back.
+  s = LoadSettings(dir);
+  const std::string custom_before = *Get(custom);
+  const std::string phrase_before = *Get(phrase);
+  edited = s.phrases;
+  CHECK(edited->Remove(edited->Entries().at(0)));
+  int n = 0;
+  CHECK(SaveSettings(s, SelectKey::kBoth, edited, [&n] { return ++n > 1; }) ==
+        SettingsSave::kDeployFailedRestored);
+  CHECK(Get(custom) == std::optional<std::string>(custom_before));
+  CHECK(Get(phrase) == std::optional<std::string>(phrase_before));
+  // Every deploy fails: kRestoreFailed (the files are still put back).
+  CHECK(SaveSettings(s, SelectKey::kBoth, edited, [] { return false; }) ==
+        SettingsSave::kRestoreFailed);
+  CHECK(Get(custom) == std::optional<std::string>(custom_before));
+  // Another program changed a file after the window read it: nothing is
+  // written (not even the other file) and nothing deployed.
+  Put(custom, "# changed by hand\n");
+  deploys = 0;
+  CHECK(SaveSettings(s, SelectKey::kBoth, edited, ok) ==
+        SettingsSave::kChangedOnDisk);
+  CHECK(deploys == 0);
+  CHECK(Get(custom) == std::optional<std::string>("# changed by hand\n"));
+  CHECK(Get(phrase) == std::optional<std::string>(phrase_before));
+  // Deleted meanwhile counts as changed too.
+  s = LoadSettings(dir);
+  fs::remove(custom);
+  CHECK(SaveSettings(s, SelectKey::kEnter, s.phrases, ok) ==
+        SettingsSave::kChangedOnDisk);
+  CHECK(!Exists(custom));
+}
+
+static void test_window_messages() {
+  const fs::path user = L"C:\\Users\\u\\AppData\\Roaming\\KaokeTyping";
+  const std::wstring restored =
+      L"\u0e9a\u0eb1\u0e99\u0e97\u0eb6\u0e81\u0e9a\u0ecd\u0ec8\u0eaa\u0eb3"
+      L"\u0ec0\u0ea5\u0eb1\u0e94, \u0ec4\u0e94\u0ec9\u0e84\u0eb7\u0e99"
+      L"\u0e84\u0ec8\u0eb2\u0ec0\u0e81\u0ebb\u0ec8\u0eb2\u0ec1\u0ea5\u0ec9"
+      L"\u0ea7 / Not saved; previous settings restored";
+  CHECK(SaveFailureMessage(SettingsSave::kSaved, user).empty());
+  CHECK(SaveFailureMessage(SettingsSave::kWriteFailed, user) == restored);
+  CHECK(SaveFailureMessage(SettingsSave::kDeployFailedRestored, user) ==
+        restored);
+  const std::wstring rf = SaveFailureMessage(SettingsSave::kRestoreFailed, user);
+  CHECK(rf.rfind(restored, 0) == 0);
+  CHECK(Has(rf, user.wstring()) && Has(rf, L"try again"));
+  CHECK(!SaveFailureMessage(SettingsSave::kChangedOnDisk, user).empty());
+  CHECK(!SaveFailureMessage(SettingsSave::kNotSaved, user).empty());
+  CHECK(!Has(SaveFailureMessage(SettingsSave::kDeployFailedRestored, user),
+             user.wstring()));
+}
+
+static void test_window_phrase_checks() {
+  auto d = LoadMini();
+  std::optional<PhraseFile> f =
+      PhraseFile::Parse("\xe0\xba\x82\xe0\xba\xad\xe0\xba\x8d\tkhj\n");
+  CHECK(f.has_value());
+  if (!f) return;
+  const std::vector<const Dictionary*> dicts{&d, nullptr};
+  const std::wstring word = L"ຂ້ອຍຮັກເຈົ້າ";
+  // Empty fields: OK disabled, nothing to say.
+  PhraseCheck c = CheckPhrase(L"", L"", *f, std::nullopt, dicts);
+  CHECK(!c.ok && PhraseCheckText(c, L"", L"").empty());
+  // A plain new shortcut.
+  c = CheckPhrase(word, L"khjj", *f, std::nullopt, dicts);
+  CHECK(c.ok && !c.duplicate && !c.normal_spelling);
+  CHECK(PhraseCheckText(c, word, L"khjj").empty());
+  // R3: invalid input disables OK.
+  c = CheckPhrase(word, L"KHJ", *f, std::nullopt, dicts);
+  CHECK(!c.ok && c.code_error == InputError::kNotAz);
+  CHECK(!PhraseCheckText(c, word, L"KHJ").empty());
+  c = CheckPhrase(L"#x", L"khjj", *f, std::nullopt, dicts);
+  CHECK(!c.ok && c.word_error == InputError::kLeadingHash);
+  c = CheckPhrase(L"a\tb", L"khjj", *f, std::nullopt, dicts);
+  CHECK(!c.ok && c.word_error == InputError::kControlChar);
+  // A code another entry uses: a warning, OK stays enabled.
+  c = CheckPhrase(word, L"khj", *f, std::nullopt, dicts);
+  CHECK(c.ok && c.duplicate && !c.normal_spelling);
+  const std::wstring dup = PhraseCheckText(c, word, L"khj");
+  CHECK(Has(dup, L"/ already used"));
+  // ... but not when that entry is the one being edited.
+  c = CheckPhrase(word, L"khj", *f, f->Entries().at(0).line, dicts);
+  CHECK(c.ok && !c.duplicate);
+  // R4: a dictionary code (spaces removed) warns; OK stays enabled.
+  c = CheckPhrase(word, L"sabaidi", *f, std::nullopt, dicts);
+  CHECK(c.ok && c.normal_spelling && !c.duplicate);
+  const std::wstring r4 = PhraseCheckText(c, word, L"sabaidi");
+  CHECK(Has(r4, L"also a normal spelling \u2014 your shortcut will appear in "
+                L"its list"));
+  CHECK(!Has(r4, word) && !Has(r4, L"sabaidi"));  // no user text in it
+  // A dictionary that did not load gives no R4 warning.
+  c = CheckPhrase(word, L"sabaidi", *f, std::nullopt, {nullptr, nullptr});
+  CHECK(c.ok && !c.normal_spelling);
+}
+
+static void test_window_auto_fill() {
+  using Opt = std::optional<std::wstring>;
+  // Add: auto-fill on, nothing typed yet.
+  ShortWordAutoFill a(true, L"");
+  CHECK(!a.user_owned());
+  CHECK(a.SuggestionsChanged({L"khj"}) == Opt(L"khj"));
+  CHECK(a.SuggestionsChanged({}) == Opt(L""));  // no suggestion: empty
+  CHECK(a.SuggestionsChanged({L"kp", L"kb"}) == Opt(L"kp"));
+  // The user types: the box is theirs while it is non-empty.
+  a.UserEdited(L"abc");
+  CHECK(a.user_owned());
+  CHECK(a.SuggestionsChanged({L"khj"}) == std::nullopt);
+  CHECK(a.AutoFillChanged(false) == std::nullopt);
+  CHECK(a.AutoFillChanged(true) == std::nullopt);
+  a.UserEdited(L"");
+  CHECK(!a.user_owned());
+  CHECK(a.SuggestionsChanged({L"khj"}) == Opt(L"khj"));
+  // Unchecking takes the suggestion out of the box (it stays in the list);
+  // while unchecked nothing is filled in; checking again fills it in.
+  CHECK(a.AutoFillChanged(false) == Opt(L""));
+  CHECK(!a.auto_fill());
+  CHECK(a.SuggestionsChanged({L"kp"}) == std::nullopt);
+  CHECK(a.AutoFillChanged(true) == Opt(L"kp"));
+  // Auto-fill off from the start.
+  ShortWordAutoFill off(false, L"");
+  CHECK(off.SuggestionsChanged({L"khj"}) == std::nullopt);
+  // Edit: the entry's code is the user's own.
+  ShortWordAutoFill edit(true, L"khj");
+  CHECK(edit.user_owned());
+  CHECK(edit.SuggestionsChanged({L"kp"}) == std::nullopt);
+}
+
 int wmain(int argc, wchar_t** argv) {
   if (argc < 2) {
     std::printf("usage: TestKaokeSettings <repo-root>\n");
@@ -1341,6 +1583,13 @@ int wmain(int argc, wchar_t** argv) {
   test_action_select_key();
   test_action_add_phrase();
   test_action_suggest();
+  test_window_title_and_labels();
+  test_window_load_states();
+  test_window_build_changes();
+  test_window_save();
+  test_window_messages();
+  test_window_phrase_checks();
+  test_window_auto_fill();
   {
     std::error_code ec;
     fs::remove_all(fs::temp_directory_path(ec) /

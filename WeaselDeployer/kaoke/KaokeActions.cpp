@@ -12,16 +12,6 @@
 
 namespace kaoke::settings {
 
-namespace {
-
-constexpr wchar_t kCustomYaml[] = L"lao_karaoke.custom.yaml";
-constexpr wchar_t kPhraseTxt[] = L"lao_karaoke_custom_phrase.txt";
-constexpr wchar_t kDictYaml[] = L"lao_karaoke.dict.yaml";
-
-int ExitCodeOf(SaveOutcome outcome) {
-  return outcome == SaveOutcome::kSaved ? kExitDone : kExitFailed;
-}
-
 // A user file's bytes, or "" if it is absent. On failure nullopt, and
 // `*code` is the exit code: 3 if the file is too big, 1 if unreadable.
 std::optional<std::string> ReadUserFile(const std::filesystem::path& path,
@@ -39,6 +29,12 @@ std::optional<std::string> ReadUserFile(const std::filesystem::path& path,
       *code = kExitFailed;
       return std::nullopt;
   }
+}
+
+namespace {
+
+int ExitCodeOf(SaveOutcome outcome) {
+  return outcome == SaveOutcome::kSaved ? kExitDone : kExitFailed;
 }
 
 std::optional<SelectKey> ParseMode(const std::wstring& arg) {

@@ -5,6 +5,7 @@
 #include "UIStyleSettings.h"
 #include "UIStyleSettingsDialog.h"
 #include "DictManagementDialog.h"
+#include "KaokeSettingsDialog.h"
 #include <WeaselConstants.h>
 #include <WeaselIPC.h>
 #include <WeaselIPCData.h>
@@ -84,6 +85,18 @@ static bool configure_ui(RimeLeversApi* api,
 }
 
 int Configurator::Run(bool installing) {
+  // Kaoke: Settings (no arguments) opens the Kaoke settings window, which
+  // saves and deploys by itself. Only a style saved without a deploy after
+  // it (e.g. the window was cancelled) is deployed here.
+  if (!installing) {
+    bool reconfigured = false;
+    if (!ShowKaokeSettings(&reconfigured))
+      return 1;
+    if (reconfigured)
+      return UpdateWorkspace(reconfigured);
+    return 0;
+  }
+
   RimeModule* levers = rime_get_api()->find_module("levers");
   if (!levers)
     return 1;
@@ -112,6 +125,26 @@ int Configurator::Run(bool installing) {
     return UpdateWorkspace(reconfigured);
   }
   return 0;
+}
+
+bool Configurator::ShowKaokeSettings(bool* style_pending) {
+  KaokeSettingsDialog dialog(this);
+  const INT_PTR result = dialog.DoModal();
+  *style_pending = dialog.style_pending();
+  return result != -1;
+}
+
+bool Configurator::ConfigureStyle() {
+  RimeModule* levers = rime_get_api()->find_module("levers");
+  if (!levers)
+    return false;
+  RimeLeversApi* api = (RimeLeversApi*)levers->get_api();
+  if (!api)
+    return false;
+  bool reconfigured = false;
+  UIStyleSettings ui_style_settings;
+  configure_ui(api, &ui_style_settings, &reconfigured);
+  return reconfigured;
 }
 
 Configurator::DeployerLock Configurator::WithDeployerMutex(

@@ -1,0 +1,151 @@
+// The logic of the Kaoke settings window (KaokeSettingsDialog,
+// KaokePhraseDialog) without the window: opening the user files (R2), the
+// phrase dialog's checks and Short word auto-fill, saving (R1) and the texts
+// the window shows. Pure C++17 (no ATL/WTL, no librime, no <windows.h>), so
+// the unit tests run it.
+#pragma once
+
+#include <cstddef>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "KaokePhraseFile.h"
+#include "KaokeSave.h"
+#include "KaokeSelectKey.h"
+#include "KaokeSuggest.h"
+
+namespace kaoke::settings {
+
+// The settings window's title. A second Settings start finds the open
+// window by it (R7), so no other window of KaokeDeployer.exe may use it.
+constexpr wchar_t kSettingsTitle[] = L"Kaoke Typing – ຕັ້ງຄ່າ";
+// The caption of the window's message boxes and of the phrase dialog's
+// owner-less errors: not kSettingsTitle (R7 looks for that one).
+constexpr wchar_t kMessageTitle[] = L"Kaoke Typing";
+
+// The list view's column headings.
+constexpr wchar_t kColumnShortWord[] = L"ຄຳຫຍໍ້ / Short word";
+constexpr wchar_t kColumnFullWord[] = L"ຄຳເຕັມ / Full word";
+
+// One user file as the window read it when it opened.
+struct UserFile {
+  std::filesystem::path path;
+  // R2: the window does not understand the file. It shows the reason,
+  // disables its part of the window and never writes the file.
+  bool refused = false;
+  std::wstring reason;  // short English text; set when refused
+  std::string bytes;    // the file as read; "" when it is absent
+};
+
+struct SettingsState {
+  UserFile custom;                     // lao_karaoke.custom.yaml
+  SelectKey mode = SelectKey::kSpace;  // the file's mode; unless refused
+  UserFile phrase;                     // lao_karaoke_custom_phrase.txt
+  std::optional<PhraseFile> phrases;   // set exactly when !phrase.refused
+};
+
+// Reads both user files in `user_dir` (an absent file counts as empty).
+// The custom file is refused when it is over the cap (kMaxUserFileBytes),
+// cannot be read, or ReadSelectKey does not understand it (which includes
+// invalid UTF-8); the phrase file when it is over the cap, cannot be read or
+// PhraseFile::Parse refuses it. Never throws: out of memory refuses both.
+SettingsState LoadSettings(const std::filesystem::path& user_dir) noexcept;
+
+// What the window says about refused files ("" when none is refused). One
+// line per refused file: its name, the reason, and that it is not changed.
+std::wstring RefusalStatus(const SettingsState& state);
+
+enum class SettingsSave {
+  kSaved,                 // written and deployed, or nothing to change
+  kWriteFailed,           // SaveOutcome::kWriteFailed
+  kDeployFailedRestored,  // SaveOutcome::kDeployFailedRestored
+  kRestoreFailed,         // SaveOutcome::kRestoreFailed
+  kChangedOnDisk,  // a file to be written is no longer the bytes the window
+                   // read (another program changed it): nothing written
+  kNotSaved,       // the edit could not be made (refused, out of memory):
+                   // nothing written
+};
+
+// The files a save writes: the custom file only if it is not refused and
+// `mode` differs from state.mode; the phrase file only if it is not refused
+// and `phrases` serializes to other bytes. False (and `out` empty) if an
+// edit is refused or fails. Never throws.
+bool BuildChanges(const SettingsState& state, SelectKey mode,
+                  const std::optional<PhraseFile>& phrases,
+                  std::vector<FileChange>* out) noexcept;
+
+// BuildChanges, then (if anything is to be written) checks that every file
+// to be written still has the bytes in `state`, then SaveAndDeploy. Never
+// throws. Runs on the window's worker thread: it touches no window.
+SettingsSave SaveSettings(const SettingsState& state, SelectKey mode,
+                          const std::optional<PhraseFile>& phrases,
+                          const std::function<bool()>& deploy) noexcept;
+
+// The message shown when a save did not succeed ("" for kSaved). For
+// kRestoreFailed it also names `user_dir` and asks to try again: a deploy
+// that stays busy ends there even though the files were put back.
+std::wstring SaveFailureMessage(SettingsSave result,
+                                const std::filesystem::path& user_dir);
+
+// ---- the phrase dialog ----
+
+struct PhraseCheck {
+  InputError word_error = InputError::kNone;
+  InputError code_error = InputError::kNone;
+  bool ok = false;               // both valid: OK is enabled
+  bool duplicate = false;        // another entry already uses the code
+  bool normal_spelling = false;  // R4: a dictionary also has the code
+};
+
+// Checks the phrase dialog's fields. `phrases` is the window's current
+// (edited) phrase list; `except_line` is the line of the entry being edited
+// (it is not a duplicate of itself). `dicts` are the dictionaries that
+// loaded (a null pointer is skipped): R4 warns when any has the code.
+PhraseCheck CheckPhrase(std::wstring_view word, std::wstring_view code,
+                        const PhraseFile& phrases,
+                        std::optional<size_t> except_line,
+                        const std::vector<const Dictionary*>& dicts);
+
+// The dialog's warning line for `check` ("" when there is nothing to say).
+// An empty field says nothing: OK is just disabled. Never contains the
+// words themselves.
+std::wstring PhraseCheckText(const PhraseCheck& check, std::wstring_view word,
+                             std::wstring_view code);
+
+// The Short word box's auto-fill. The Short word is the user's own while
+// the user's text in it is non-empty; auto-fill only writes a box that is
+// not the user's own.
+class ShortWordAutoFill {
+ public:
+  // `initial_code` is the Short word the dialog opens with: an Edit's code
+  // is the user's own.
+  ShortWordAutoFill(bool auto_fill, std::wstring_view initial_code);
+
+  // The Full word changed and `suggestions` are its short words. Returns
+  // the text to put in the Short word box (the first suggestion, or "" if
+  // there is none), or nullopt to leave the box alone.
+  std::optional<std::wstring> SuggestionsChanged(
+      const std::vector<std::wstring>& suggestions);
+  // The user typed in the box, or picked from its list; `text` is the box's
+  // text now.
+  void UserEdited(std::wstring_view text);
+  // The Auto-fill box was checked or unchecked. Returns the text to put in
+  // the box (checked: the first suggestion; unchecked: "", so a suggestion
+  // stays only in the drop-down list), or nullopt when the box is the
+  // user's own.
+  std::optional<std::wstring> AutoFillChanged(bool checked);
+
+  bool auto_fill() const { return auto_fill_; }
+  bool user_owned() const { return user_owned_; }
+
+ private:
+  bool auto_fill_;
+  bool user_owned_;
+  std::wstring first_;  // the current first suggestion, or ""
+};
+
+}  // namespace kaoke::settings
