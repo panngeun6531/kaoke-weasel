@@ -3,12 +3,15 @@
 
 #include <cstdio>
 #include <fstream>
+#include <iterator>
+#include <optional>
 #include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "../../WeaselDeployer/kaoke/KaokePhraseFile.h"
+#include "../../WeaselDeployer/kaoke/KaokeSelectKey.h"
 #include "../../WeaselDeployer/kaoke/KaokeSuggest.h"
 
 using namespace kaoke::settings;
@@ -360,6 +363,316 @@ static void test_phrase_terminators() {
   }
 }
 
+// ---- select-key patch editor ----
+
+static const std::string kProc =
+    "\"engine/processors/@before 1\": lua_processor@*kaoke_space"
+    "  # kaoke-settings";
+static const std::string kEnterE =
+    "- { when: has_menu, accept: Return, send: Shift+space }  # kaoke-settings";
+static const std::string kBothE =
+    "- { when: has_menu, accept: Return, send: space }  # kaoke-settings";
+static const std::string kKey = "\"key_binder/bindings/+\":";
+static const std::string kUser =
+    "# my note\npatch:\n  \"menu/page_size\": 7\n  \"key_binder/bindings/+\":\n"
+    "    - { when: always, accept: Control+j, send: Down }\ncustomization:\n"
+    "  distribution_code_name: x\n";
+static const SelectKey kModes[] = {SelectKey::kSpace, SelectKey::kEnter,
+                                   SelectKey::kBoth};
+
+// Reads a golden file; a missing or unreadable file is a FAIL.
+static bool ReadGolden(const wchar_t* name, std::string* out) {
+  out->clear();
+  std::ifstream f(g_root / L"tests" / L"settings" / name, std::ios::binary);
+  if (!f) return false;
+  out->assign(std::istreambuf_iterator<char>(f),
+              std::istreambuf_iterator<char>());
+  return !out->empty();
+}
+
+static std::vector<std::string> SplitLf(const std::string& s) {
+  std::vector<std::string> v;
+  size_t pos = 0;
+  while (pos < s.size()) {
+    size_t lf = s.find('\n', pos);
+    size_t end = lf == std::string::npos ? s.size() : lf + 1;
+    v.push_back(s.substr(pos, end - pos));
+    pos = end;
+  }
+  return v;
+}
+
+static size_t Count(const std::string& s, const std::string& what) {
+  size_t n = 0;
+  for (size_t p = s.find(what); p != std::string::npos;
+       p = s.find(what, p + what.size()))
+    ++n;
+  return n;
+}
+
+static void test_yaml_goldens() {
+  std::string enter, both;
+  CHECK(ReadGolden(L"select_key_enter.custom.yaml", &enter));
+  CHECK(ReadGolden(L"select_key_both.custom.yaml", &both));
+  auto e = ApplySelectKey("", SelectKey::kEnter);
+  CHECK(!e.refused && e.reason.empty());
+  CHECK(!enter.empty() && e.text == enter);
+  auto b = ApplySelectKey("", SelectKey::kBoth);
+  CHECK(!b.refused);
+  CHECK(!both.empty() && b.text == both);
+  auto s = ApplySelectKey("", SelectKey::kSpace);
+  CHECK(!s.refused && s.text.empty());
+  // The constants agree with the goldens line for line.
+  CHECK(enter == "patch:\n  " + kProc + "\n  " + kKey + "\n    " + kEnterE + "\n");
+  CHECK(both == "patch:\n  " + kKey + "\n    " + kBothE + "\n");
+  // Back to Space from either golden: an empty file again.
+  CHECK(ApplySelectKey(enter, SelectKey::kSpace).text.empty());
+  CHECK(ApplySelectKey(both, SelectKey::kSpace).text.empty());
+  CHECK(ApplySelectKey(enter, SelectKey::kBoth).text == both);
+  CHECK(ApplySelectKey(both, SelectKey::kEnter).text == enter);
+}
+
+static void test_yaml_preserves_user_content() {
+  auto e = ApplySelectKey(kUser, SelectKey::kEnter);
+  CHECK(!e.refused);
+  CHECK(e.text ==
+        "# my note\npatch:\n  " + kProc + "\n  \"menu/page_size\": 7\n"
+        "  \"key_binder/bindings/+\":\n"
+        "    - { when: always, accept: Control+j, send: Down }\n    " +
+            kEnterE + "\ncustomization:\n  distribution_code_name: x\n");
+  // Every user line is kept, in order.
+  const auto user_lines = SplitLf(kUser);
+  const auto out_lines = SplitLf(e.text);
+  size_t at = 0;
+  for (const auto& l : user_lines) {
+    while (at < out_lines.size() && out_lines[at] != l) ++at;
+    CHECK(at < out_lines.size());
+    if (at < out_lines.size()) ++at;
+  }
+  const size_t cj = e.text.find("Control+j");
+  const size_t ret = e.text.find("accept: Return");
+  CHECK(cj != std::string::npos && ret != std::string::npos && cj < ret);
+  // Byte-identical round trip.
+  auto s = ApplySelectKey(e.text, SelectKey::kSpace);
+  CHECK(!s.refused && s.text == kUser);
+  auto b = ApplySelectKey(e.text, SelectKey::kBoth);
+  CHECK(!b.refused);
+  CHECK(b.text.find("engine/processors") == std::string::npos);
+  CHECK(Count(b.text, kBothE) == 1);
+  CHECK(Count(b.text, "key_binder/bindings/+") == 1);
+  CHECK(ApplySelectKey(b.text, SelectKey::kSpace).text == kUser);
+  // Space on a file with no managed lines changes nothing.
+  CHECK(ApplySelectKey(kUser, SelectKey::kSpace).text == kUser);
+}
+
+static void test_yaml_idempotent() {
+  for (const std::string& x : {std::string(), kUser}) {
+    for (SelectKey m : kModes) {
+      auto once = ApplySelectKey(x, m);
+      CHECK(!once.refused);
+      auto twice = ApplySelectKey(once.text, m);
+      CHECK(!twice.refused && twice.text == once.text);
+      CHECK(ReadSelectKey(once.text) == m);
+    }
+  }
+}
+
+static void test_yaml_crlf_bom() {
+  const std::string in =
+      "\xEF\xBB\xBF" "# c\r\npatch:\r\n  \"menu/page_size\": 7\r\n";
+  for (SelectKey m : {SelectKey::kEnter, SelectKey::kBoth}) {
+    auto e = ApplySelectKey(in, m);
+    CHECK(!e.refused);
+    CHECK(e.text.compare(0, 3, "\xEF\xBB\xBF") == 0);
+    CHECK(Count(e.text, "\xEF\xBB\xBF") == 1);
+    size_t lf = 0;
+    bool all_crlf = true;
+    for (size_t i = 0; i < e.text.size(); ++i) {
+      if (e.text[i] == '\n') {
+        ++lf;
+        if (i == 0 || e.text[i - 1] != '\r') all_crlf = false;
+      } else if (e.text[i] == '\r') {
+        if (i + 1 >= e.text.size() || e.text[i + 1] != '\n') all_crlf = false;
+      }
+    }
+    CHECK(all_crlf);
+    CHECK(lf == (m == SelectKey::kEnter ? 6u : 5u));
+    CHECK(ApplySelectKey(e.text, SelectKey::kSpace).text == in);
+  }
+  // No patch: yet; it is appended with CRLF after the BOM file's content.
+  auto a = ApplySelectKey("\xEF\xBB\xBF" "a: 1\r\n", SelectKey::kBoth);
+  CHECK(!a.refused);
+  CHECK(a.text == "\xEF\xBB\xBF" "a: 1\r\npatch:\r\n  " + kKey + "\r\n    " +
+                      kBothE + "\r\n");
+  CHECK(ApplySelectKey(a.text, SelectKey::kSpace).text ==
+        "\xEF\xBB\xBF" "a: 1\r\n");
+}
+
+static void test_yaml_indent_4() {
+  const std::string in = "patch:\n    \"menu/page_size\": 7\n";
+  auto e = ApplySelectKey(in, SelectKey::kEnter);
+  CHECK(!e.refused);
+  CHECK(e.text == "patch:\n    " + kProc + "\n    \"menu/page_size\": 7\n    " +
+                      kKey + "\n      " + kEnterE + "\n");
+  CHECK(ApplySelectKey(e.text, SelectKey::kSpace).text == in);
+}
+
+static void test_yaml_refuses() {
+  const std::string bad[] = {
+      "patch:\n  a: \xC3\x28\n",                                  // bad UTF-8
+      "patch:\n\t\"menu/page_size\": 7\n",                        // tab
+      "patch:\n  \t\"menu/page_size\": 7\n",                      // tab
+      "patch:\n  a: 1\npatch:\n  b: 2\n",                         // two patch
+      "patch: {a: 1}\n",                                          // flow
+      "patch: {}\n",                                              // flow
+      "{patch: {a: 1}}\n",                                        // flow
+      "patch:\n  \"key_binder/bindings/+\": []\n",                // inline
+      "patch:\n  key_binder/bindings/+: [ {when: always} ]\n",    // inline
+      "patch:\n  \"engine/processors/@before 1\": lua_processor@*kaoke_space\n",
+      "patch:\n  'engine/processors/@before 1': x\n",
+      "a: 1\n---\npatch:\n  b: 2\n",                              // --- later
+      "---\na: 1\n---\n",                                         // --- later
+      // marked line outside patch
+      "foo:\n  " + kProc + "\n",
+      "patch:\n  a: 1\nfoo:\n  " + kKey + "\n    " + kBothE + "\n",
+      // marked entry not in the bindings block
+      "patch:\n  \"menu\":\n    " + kBothE + "\n",
+      // marked line changed by hand, or commented out
+      "patch:\n  " + kKey +
+          "\n    - { when: has_menu, accept: Return, send: Control+space }"
+          "  # kaoke-settings\n",
+      "patch:\n  " + kKey + "\n    " + kBothE + " \n",
+      "patch:\n  " + kKey + "\n    # " + kBothE + "\n",
+      "  patch:\n    a: 1\n",                                     // indented
+      "foo:\n  patch:\n    a: 1\n",                             // indented
+      "\"patch\":\n  a: 1\n",                                   // odd spelling
+      "patch:\n  " + kKey + "\n    a: 1\n",                     // not a list
+      "patch:\n  " + kKey + "\n    - a\n  " + kKey + "\n    - b\n",  // twice
+      "patch:\n  a: \"x\n    y\"\n",                            // multi-line
+      "patch:\r  a: 1\r",                                       // bare CR
+      "- a\n- b\n",                                             // a list
+      "patch:\n- a\n",                                          // patch list
+      "a: 1\n...\npatch:\n",                                    // end marker
+  };
+  for (const std::string& in : bad) {
+    for (SelectKey m : kModes) {
+      auto e = ApplySelectKey(in, m);
+      CHECK(e.refused);
+      CHECK(e.text == in);
+      CHECK(!e.reason.empty());
+    }
+    CHECK(!ReadSelectKey(in).has_value());
+  }
+}
+
+static void test_yaml_read_mode() {
+  std::string enter, both;
+  CHECK(ReadGolden(L"select_key_enter.custom.yaml", &enter));
+  CHECK(ReadGolden(L"select_key_both.custom.yaml", &both));
+  CHECK(ReadSelectKey(enter) == SelectKey::kEnter);
+  CHECK(ReadSelectKey(both) == SelectKey::kBoth);
+  CHECK(ReadSelectKey("") == SelectKey::kSpace);
+  CHECK(ReadSelectKey(kUser) == SelectKey::kSpace);
+  CHECK(!ReadSelectKey("patch: {}\n").has_value());
+  // Other combinations of managed lines are not a mode.
+  CHECK(!ReadSelectKey("patch:\n  " + kProc + "\n").has_value());
+  CHECK(!ReadSelectKey("patch:\n  " + kKey + "\n    " + kEnterE + "\n")
+             .has_value());
+  CHECK(!ReadSelectKey("patch:\n  " + kProc + "\n  " + kKey + "\n    " +
+                       kBothE + "\n")
+             .has_value());
+  CHECK(!ReadSelectKey("patch:\n  " + kKey + "\n    " + kBothE + "\n    " +
+                       kBothE + "\n")
+             .has_value());
+  // ... but Apply still rewrites them cleanly.
+  CHECK(ApplySelectKey("patch:\n  " + kProc + "\n", SelectKey::kBoth).text ==
+        both);
+}
+
+static void test_yaml_key_spellings() {
+  for (const char* key : {"'key_binder/bindings/+':", "key_binder/bindings/+:",
+                          "\"key_binder/bindings/+\":  # mine"}) {
+    const std::string in = std::string("patch:\n  ") + key +
+                           "\n    - { when: always, accept: Control+j, send: Down }\n";
+    auto b = ApplySelectKey(in, SelectKey::kBoth);
+    CHECK(!b.refused);
+    CHECK(b.text == in + "    " + kBothE + "\n");
+    CHECK(Count(b.text, "key_binder/bindings/+") == 1);
+    CHECK(ApplySelectKey(b.text, SelectKey::kSpace).text == in);
+  }
+  // A patch: line with a comment is the patch key.
+  const std::string c = "patch:  # mine\n  a: 1\n";
+  auto e = ApplySelectKey(c, SelectKey::kEnter);
+  CHECK(!e.refused);
+  CHECK(e.text == "patch:  # mine\n  " + kProc + "\n  a: 1\n  " + kKey +
+                      "\n    " + kEnterE + "\n");
+  CHECK(ApplySelectKey(e.text, SelectKey::kSpace).text == c);
+  // Space drops a left-empty key or patch: line only in the exact form the
+  // editor writes; lines the user spelled or commented are kept.
+  for (const char* x : {"patch:  # mine\n", "patch:\n  'key_binder/bindings/+':\n",
+                        "patch:\n  \"key_binder/bindings/+\":  # mine\n"}) {
+    for (SelectKey m : {SelectKey::kEnter, SelectKey::kBoth}) {
+      auto on = ApplySelectKey(x, m);
+      CHECK(!on.refused && ReadSelectKey(on.text) == m);
+      CHECK(ApplySelectKey(on.text, SelectKey::kSpace).text == x);
+    }
+  }
+}
+
+static void test_yaml_items_at_key_indent() {
+  const std::string in =
+      "patch:\n  key_binder/bindings/+:\n  - { when: always, accept: Control+j, "
+      "send: Down }\n  \"menu/page_size\": 7\n";
+  auto b = ApplySelectKey(in, SelectKey::kBoth);
+  CHECK(!b.refused);
+  CHECK(b.text ==
+        "patch:\n  key_binder/bindings/+:\n  - { when: always, accept: "
+        "Control+j, send: Down }\n  " + kBothE + "\n  \"menu/page_size\": 7\n");
+  CHECK(ReadSelectKey(b.text) == SelectKey::kBoth);
+  CHECK(ApplySelectKey(b.text, SelectKey::kSpace).text == in);
+}
+
+static void test_yaml_comments_and_block_scalars() {
+  const std::string in =
+      "---\n# head\npatch:\n  # top note\n  \"schema/description\": |\n"
+      "    text\n    # not a comment\n\n  # trailing\ncustomization:\n  x: 1\n";
+  auto e = ApplySelectKey(in, SelectKey::kEnter);
+  CHECK(!e.refused);
+  CHECK(e.text ==
+        "---\n# head\npatch:\n  " + kProc + "\n  # top note\n"
+        "  \"schema/description\": |\n    text\n    # not a comment\n  " +
+            kKey + "\n    " + kEnterE + "\n\n  # trailing\ncustomization:\n"
+            "  x: 1\n");
+  CHECK(ApplySelectKey(e.text, SelectKey::kSpace).text == in);
+  // A marked line inside a block scalar is refused.
+  const std::string inside = "patch:\n  a: |\n    " + kBothE + "\n";
+  CHECK(ApplySelectKey(inside, SelectKey::kBoth).refused);
+}
+
+static void test_yaml_no_patch_and_unterminated() {
+  const std::string other = "customization:\n  x: 1\n";
+  auto b = ApplySelectKey(other, SelectKey::kBoth);
+  CHECK(!b.refused);
+  CHECK(b.text == other + "patch:\n  " + kKey + "\n    " + kBothE + "\n");
+  CHECK(ApplySelectKey(b.text, SelectKey::kSpace).text == other);
+  // An unterminated last line gains a terminator, and nothing else changes.
+  auto u = ApplySelectKey("patch:\n  a: 1", SelectKey::kEnter);
+  CHECK(!u.refused);
+  CHECK(u.text == "patch:\n  " + kProc + "\n  a: 1\n  " + kKey + "\n    " +
+                      kEnterE + "\n");
+  CHECK(ApplySelectKey(u.text, SelectKey::kSpace).text == "patch:\n  a: 1\n");
+  auto v = ApplySelectKey("a: 1", SelectKey::kBoth);
+  CHECK(!v.refused);
+  CHECK(v.text == "a: 1\npatch:\n  " + kKey + "\n    " + kBothE + "\n");
+  // A user's empty patch: is left alone by Space.
+  CHECK(ApplySelectKey("patch:\n", SelectKey::kSpace).text == "patch:\n");
+  // Comments-only file: Space leaves it, Enter appends.
+  CHECK(ApplySelectKey("# only\n", SelectKey::kSpace).text == "# only\n");
+  CHECK(ApplySelectKey("# only\n", SelectKey::kEnter).text ==
+        "# only\npatch:\n  " + kProc + "\n  " + kKey + "\n    " + kEnterE +
+            "\n");
+}
+
 int wmain(int argc, wchar_t** argv) {
   if (argc < 2) {
     std::printf("usage: TestKaokeSettings <repo-root>\n");
@@ -391,6 +704,17 @@ int wmain(int argc, wchar_t** argv) {
   test_phrase_validated_words_are_listed();
   test_phrase_stale_and_invalid_edits();
   test_phrase_terminators();
+  test_yaml_goldens();
+  test_yaml_preserves_user_content();
+  test_yaml_idempotent();
+  test_yaml_crlf_bom();
+  test_yaml_indent_4();
+  test_yaml_refuses();
+  test_yaml_read_mode();
+  test_yaml_key_spellings();
+  test_yaml_items_at_key_indent();
+  test_yaml_comments_and_block_scalars();
+  test_yaml_no_patch_and_unterminated();
   if (g_failures) {
     std::printf("%d check(s) failed\n", g_failures);
     return 1;
