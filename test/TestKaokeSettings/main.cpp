@@ -8,6 +8,7 @@
 #include <optional>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -203,8 +204,12 @@ static void test_validate_full() {
   CHECK(ValidateFullWord(L"") == InputError::kEmpty);
   CHECK(ValidateFullWord(L" a") == InputError::kEdgeSpace);
   CHECK(ValidateFullWord(L"a ") == InputError::kEdgeSpace);
-  CHECK(ValidateFullWord(L"#a") == InputError::kInvalidChar);
+  // L5: librime reads a row starting with '#' as a comment.
+  CHECK(ValidateFullWord(L"#a") == InputError::kLeadingHash);
+  CHECK(ValidateFullWord(L"#abc") == InputError::kLeadingHash);
+  CHECK(ValidateFullWord(L"#") == InputError::kLeadingHash);
   CHECK(ValidateFullWord(L"a#") == InputError::kNone);
+  CHECK(ValidateFullWord(L"a#b") == InputError::kNone);
   CHECK(ValidateFullWord(L"a\xD800") == InputError::kInvalidChar);
   CHECK(ValidateFullWord(L"\xDC00" L"a") == InputError::kInvalidChar);
   CHECK(ValidateFullWord(L"a\xD83D\xDE00") == InputError::kNone);
@@ -300,6 +305,19 @@ static void test_phrase_validated_words_are_listed() {
     CHECK(e.size() == (ok ? 1u : 0u));
     if (ok && e.size() == 1) CHECK(e[0].word == w);
   }
+}
+
+// L5: a row starting with '#' is a comment, not an entry, and stays as it
+// is; '#' later in the word is an ordinary character.
+static void test_phrase_hash_rows() {
+  auto f = PhraseFile::Parse("#abc\tabc\na#b\tabc\n# note\n");
+  CHECK(f.has_value());
+  if (!f) return;
+  auto e = f->Entries();
+  CHECK(e.size() == 1);
+  if (e.size() == 1) CHECK(e[0].line == 1 && e[0].word == L"a#b");
+  CHECK(!f->Add(L"#abc", L"abc"));
+  CHECK(f->Serialize() == "#abc\tabc\na#b\tabc\n# note\n");
 }
 
 static void test_phrase_stale_and_invalid_edits() {
@@ -762,6 +780,28 @@ static void test_yaml_documented_behaviour() {
   CHECK(ApplySelectKey(f.text, SelectKey::kSpace).text == flow);
 }
 
+// Single-line flow items with quoted values (after ": ") still apply; only
+// the quotes the scan cannot place are refused (L-A).
+static void test_yaml_quoted_flow_items() {
+  for (const char* item :
+       {"    - { when: has_menu, accept: \"Control+j\", send: Page_Down }\n",
+        "    - { when: composing, accept: 'Control+k', send: \"Up\" }\n",
+        "    - { \"when\": has_menu, \"accept\": \"]\", send: \"}\" }\n"}) {
+    const std::string in = std::string("patch:\n  ") + kKey + "\n" + item;
+    auto e = ApplySelectKey(in, SelectKey::kEnter);
+    CHECK(!e.refused);
+    CHECK(e.text == "patch:\n  " + kProc + "\n  " + kKey + "\n" + item +
+                        "    " + kEnterE + "\n");
+    CHECK(ReadSelectKey(e.text) == SelectKey::kEnter);
+    CHECK(ApplySelectKey(e.text, SelectKey::kSpace).text == in);
+    auto b = ApplySelectKey(in, SelectKey::kBoth);
+    CHECK(!b.refused);
+    CHECK(b.text == in + "    " + kBothE + "\n");
+    CHECK(ReadSelectKey(b.text) == SelectKey::kBoth);
+    CHECK(ApplySelectKey(b.text, SelectKey::kSpace).text == in);
+  }
+}
+
 // ---- save with rollback ----
 
 namespace fs = std::filesystem;
@@ -887,6 +927,98 @@ static void test_save_restores_on_deploy_failure() {
         }) == SaveOutcome::kDeployFailedRestored);
   CHECK(n == 2);
   CHECK(Get(a) == std::optional<std::string>("A old\n"));
+}
+
+// I5: when a file cannot be put back after a failed deploy, there is no
+// second deploy (it would deploy the new files again).
+static void test_save_no_second_deploy_after_failed_restore() {
+  const fs::path dir = FreshDir(L"norestore");
+  const fs::path a = dir / L"a.yaml";
+  Put(a, "A old\n");
+  const fs::path blocker = Plus(a, L".tmp");
+  const std::vector<FileChange> ch{{a, "A new\n"}};
+  int n = 0;
+  CHECK(SaveAndDeploy(ch, [&n, &blocker] {
+          ++n;
+          std::error_code ec;
+          fs::create_directory(blocker, ec);  // the restore cannot write
+          return false;
+        }) == SaveOutcome::kRestoreFailed);
+  CHECK(n == 1);
+  CHECK(Get(a) == std::optional<std::string>("A new\n"));
+  CHECK(Get(Plus(a, L".bak")) == std::optional<std::string>("A old\n"));
+  std::error_code ec;
+  fs::remove(blocker, ec);
+}
+
+// L1: a write fails and an earlier file cannot be put back: kRestoreFailed,
+// not kWriteFailed. A successful undo is still kWriteFailed.
+static void test_save_failed_undo_is_restore_failed() {
+  const fs::path dir = FreshDir(L"undofail");
+  const fs::path a = dir / L"a.yaml";
+  const fs::path b = dir / L"b.txt";
+  Put(a, "A old\n");
+  Put(b, "B old\n");
+  const std::vector<FileChange> ch{{a, "A new\n"}, {b, "B new\n"}};
+  int calls = 0;
+  auto deploy = [&calls] {
+    ++calls;
+    return true;
+  };
+  // Writer: the first write works, every later one (b, then the undo of a)
+  // fails.
+  int writes = 0;
+  const detail::FileWriter first_only =
+      [&writes](const fs::path& p, std::string_view bytes) {
+        return ++writes == 1 && WriteFileAtomic(p, bytes);
+      };
+  CHECK(detail::SaveAndDeployWith(ch, deploy, first_only) ==
+        SaveOutcome::kRestoreFailed);
+  CHECK(writes == 3);
+  CHECK(calls == 0);
+  CHECK(Get(a) == std::optional<std::string>("A new\n"));
+  CHECK(Get(b) == std::optional<std::string>("B old\n"));
+  // Same, but the undo works: kWriteFailed and a has its old bytes.
+  Put(a, "A old\n");
+  writes = 0;
+  const detail::FileWriter second_fails =
+      [&writes](const fs::path& p, std::string_view bytes) {
+        return ++writes != 2 && WriteFileAtomic(p, bytes);
+      };
+  CHECK(detail::SaveAndDeployWith(ch, deploy, second_fails) ==
+        SaveOutcome::kWriteFailed);
+  CHECK(writes == 3);
+  CHECK(calls == 0);
+  CHECK(Get(a) == std::optional<std::string>("A old\n"));
+  CHECK(Get(b) == std::optional<std::string>("B old\n"));
+  // A writer that throws counts as a failed write.
+  writes = 0;
+  const detail::FileWriter throws =
+      [&writes](const fs::path& p, std::string_view bytes) -> bool {
+        if (++writes == 2) throw 1;
+        return WriteFileAtomic(p, bytes);
+      };
+  CHECK(detail::SaveAndDeployWith(ch, deploy, throws) ==
+        SaveOutcome::kWriteFailed);
+  CHECK(calls == 0);
+  CHECK(Get(a) == std::optional<std::string>("A old\n"));
+}
+
+// L2: the unique temporary file never deletes or writes another file.
+static void test_write_file_atomic_unique() {
+  const fs::path dir = FreshDir(L"unique");
+  const fs::path out = dir / L"out.txt";
+  Put(Plus(out, L".tmp"), "someone else's");
+  CHECK(WriteFileAtomicUnique(out, "one\n"));
+  CHECK(Get(out) == std::optional<std::string>("one\n"));
+  CHECK(WriteFileAtomicUnique(out, "two\n"));
+  CHECK(Get(out) == std::optional<std::string>("two\n"));
+  CHECK(Get(Plus(out, L".tmp")) ==
+        std::optional<std::string>("someone else's"));
+  CHECK(Names(dir) == (std::vector<std::wstring>{L"out.txt", L"out.txt.tmp"}));
+  // A missing folder: false, nothing created.
+  CHECK(!WriteFileAtomicUnique(dir / L"none" / L"x.txt", "x"));
+  CHECK(Names(dir).size() == 2);
 }
 
 static void test_save_absent_file_removed_on_failure() {
@@ -1016,6 +1148,7 @@ static void test_action_bad_arguments() {
       {L"/kaoke-add-phrase", L"khj", L"ຂ້ອຍ\nx"},
       {L"/kaoke-add-phrase", L"khj", L""},
       {L"/kaoke-add-phrase", L"khj", Rep(L'a', 101)},
+      {L"/kaoke-add-phrase", L"khj", L"#abc"},
       {L"/kaoke-suggest", L"ຂ້ອຍ"},
       {L"/kaoke-suggest", L"ຂ້ອຍ", L"relative.txt"},
       {L"/kaoke-suggest", L"ຂ້ອຍ", L""},
@@ -1131,6 +1264,16 @@ static void test_action_suggest() {
   // It deploys nothing and writes only the out-file.
   CHECK(deploys == 0);
   CHECK(Names(p.user_dir) == std::vector<std::wstring>{L"s.txt"});
+  // L2: a file at "<out>.tmp" is neither deleted nor written.
+  Put(Plus(out, L".tmp"), "keep");
+  CHECK(Act(p, {sug, L"ຂ້ອຍຮັກເຈົ້າ", out.wstring()}, &deploys) == kExitDone);
+  CHECK(Get(out) == std::optional<std::string>("khj\n"));
+  CHECK(Get(Plus(out, L".tmp")) == std::optional<std::string>("keep"));
+  CHECK(Names(p.user_dir) ==
+        (std::vector<std::wstring>{L"s.txt", L"s.txt.tmp"}));
+  // An out-file in a missing folder: exit 1.
+  CHECK(Act(p, {sug, L"ຂ້ອຍ", (p.user_dir / L"none" / L"x.txt").wstring()},
+            &deploys) == kExitFailed);
   // No dictionary: exit 1.
   std::error_code ec;
   fs::remove(p.shared_dir / L"lao_karaoke.dict.yaml", ec);
@@ -1168,6 +1311,7 @@ int wmain(int argc, wchar_t** argv) {
   test_phrase_empty_file();
   test_phrase_entry_edges();
   test_phrase_validated_words_are_listed();
+  test_phrase_hash_rows();
   test_phrase_stale_and_invalid_edits();
   test_phrase_terminators();
   test_yaml_goldens();
@@ -1183,8 +1327,12 @@ int wmain(int argc, wchar_t** argv) {
   test_yaml_no_patch_and_unterminated();
   test_yaml_line_endings();
   test_yaml_documented_behaviour();
+  test_yaml_quoted_flow_items();
   test_save_writes_atomically();
   test_save_restores_on_deploy_failure();
+  test_save_no_second_deploy_after_failed_restore();
+  test_save_failed_undo_is_restore_failed();
+  test_write_file_atomic_unique();
   test_save_absent_file_removed_on_failure();
   test_save_skips_unchanged();
   test_save_write_failure_undoes();

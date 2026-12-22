@@ -114,23 +114,26 @@ int Configurator::Run(bool installing) {
   return 0;
 }
 
-int Configurator::UpdateWorkspace(bool report_errors) {
-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"KaokeTypingDeployerMutex");
-  if (!hMutex) {
-    LOG(ERROR) << "Error creating KaokeTypingDeployerMutex.";
-    return 1;
-  }
-  if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    LOG(WARNING) << "another deployer process is running; aborting operation.";
-    CloseHandle(hMutex);
-    if (report_errors) {
-      // MessageBox(NULL,
-      // L"正在執行另一項部署任務，方纔所做的修改將在輸入法再次啓動後生效。",
-      // L"【Kaoke Typing】", MB_OK | MB_ICONINFORMATION);
-      MSG_BY_IDS(IDS_STR_DEPLOYING_RESTARTREQ, IDS_STR_WEASEL,
-                 MB_OK | MB_ICONINFORMATION);
+Configurator::DeployerLock Configurator::WithDeployerMutex(
+    int retries,
+    const std::function<void()>& work) {
+  HANDLE hMutex = NULL;
+  for (int attempt = 0;; ++attempt) {
+    hMutex = CreateMutex(NULL, TRUE, L"KaokeTypingDeployerMutex");
+    if (!hMutex) {
+      LOG(ERROR) << "Error creating KaokeTypingDeployerMutex.";
+      return DeployerLock::kNoMutex;
     }
-    return 1;
+    if (GetLastError() != ERROR_ALREADY_EXISTS)
+      break;
+    CloseHandle(hMutex);
+    hMutex = NULL;
+    if (attempt >= retries) {
+      LOG(WARNING)
+          << "another deployer process is running; aborting operation.";
+      return DeployerLock::kBusy;
+    }
+    Sleep(100);
   }
 
   weasel::Client client;
@@ -139,19 +142,34 @@ int Configurator::UpdateWorkspace(bool report_errors) {
     client.StartMaintenance();
   }
 
-  {
-    RimeApi* rime = rime_get_api();
-    // initialize default config, preset schemas
-    rime->deploy();
-    // initialize weasel config
-    rime->deploy_config_file("weasel.yaml", "config_version");
-  }
+  work();
 
   CloseHandle(hMutex);  // should be closed before resuming service.
 
   if (client.Connect()) {
     LOG(INFO) << "Resuming service.";
     client.EndMaintenance();
+  }
+  return DeployerLock::kDone;
+}
+
+int Configurator::UpdateWorkspace(bool report_errors) {
+  const DeployerLock lock = WithDeployerMutex(0, [] {
+    RimeApi* rime = rime_get_api();
+    // initialize default config, preset schemas
+    rime->deploy();
+    // initialize weasel config
+    rime->deploy_config_file("weasel.yaml", "config_version");
+  });
+  if (lock == DeployerLock::kBusy && report_errors) {
+    // MessageBox(NULL,
+    // L"正在執行另一項部署任務，方纔所做的修改將在輸入法再次啓動後生效。",
+    // L"【Kaoke Typing】", MB_OK | MB_ICONINFORMATION);
+    MSG_BY_IDS(IDS_STR_DEPLOYING_RESTARTREQ, IDS_STR_WEASEL,
+               MB_OK | MB_ICONINFORMATION);
+  }
+  if (lock != DeployerLock::kDone) {
+    return 1;
   }
   return 0;
 }
@@ -172,26 +190,13 @@ static bool KaokeSchemaOpens(RimeApi* rime) {
   return ok;
 }
 
+// Kaoke (L3): a deploy just finishing elsewhere (KaokeServer's own, or
+// another deployer) gets about a second to release the mutex.
+static constexpr int kDeployAndVerifyRetries = 10;
+
 bool Configurator::DeployAndVerify() {
-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"KaokeTypingDeployerMutex");
-  if (!hMutex) {
-    LOG(ERROR) << "Error creating KaokeTypingDeployerMutex.";
-    return false;
-  }
-  if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    LOG(WARNING) << "another deployer process is running; aborting operation.";
-    CloseHandle(hMutex);
-    return false;
-  }
-
-  weasel::Client client;
-  if (client.Connect()) {
-    LOG(INFO) << "Turning WeaselServer into maintenance mode.";
-    client.StartMaintenance();
-  }
-
   bool ok = false;
-  {
+  const DeployerLock lock = WithDeployerMutex(kDeployAndVerifyRetries, [&ok] {
     RimeApi* rime = rime_get_api();
     // initialize default config, preset schemas
     const Bool deployed = rime->deploy();
@@ -200,15 +205,8 @@ bool Configurator::DeployAndVerify() {
     if (!deployed)
       LOG(ERROR) << "deploy failed.";
     ok = deployed && KaokeSchemaOpens(rime);
-  }
-
-  CloseHandle(hMutex);  // should be closed before resuming service.
-
-  if (client.Connect()) {
-    LOG(INFO) << "Resuming service.";
-    client.EndMaintenance();
-  }
-  return ok;
+  });
+  return lock == DeployerLock::kDone && ok;
 }
 
 int Configurator::DictManagement() {

@@ -19,14 +19,16 @@ enum class InputError {
   kTooLong,
   kControlChar,
   kEdgeSpace,    // leading or trailing U+0020
-  kInvalidChar,  // leading '#', unpaired surrogate, or U+FEFF
+  kInvalidChar,  // unpaired surrogate, or U+FEFF
+  kLeadingHash,  // first character '#': librime reads the row as a comment
 };
 
 // ^[a-z]{1,32}$
 InputError ValidateShortWord(std::wstring_view code);
 // 1-100 UTF-16 units; no char below U+0020, none of U+007F-U+009F,
-// U+2028, U+2029; no leading/trailing space; no leading '#'; no unpaired
-// surrogate; no U+FEFF. Anything accepted here is listed by Entries().
+// U+2028, U+2029; no leading/trailing space; no leading '#' (kLeadingHash);
+// no unpaired surrogate; no U+FEFF. Anything accepted here is listed by
+// Entries().
 InputError ValidateFullWord(std::wstring_view word);
 
 struct PhraseEntry {

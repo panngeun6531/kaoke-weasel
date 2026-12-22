@@ -5,6 +5,9 @@
 #endif
 #include <windows.h>
 
+#include <cstdio>
+#include <cwchar>
+#include <random>
 #include <utility>
 
 namespace kaoke::settings {
@@ -29,10 +32,14 @@ bool WithSuffix(const std::filesystem::path& p, const wchar_t* suffix,
 }
 
 // Creates `path`, which must not exist, with `bytes`, flushed to disk.
-bool WriteNewFile(const std::wstring& path, std::string_view bytes) noexcept {
+// `*created` says whether the file was created (and so is ours to delete).
+bool WriteNewFile(const std::wstring& path, std::string_view bytes,
+                  bool* created) noexcept {
+  *created = false;
   HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
   if (h == INVALID_HANDLE_VALUE) return false;
+  *created = true;
   bool ok = true;
   size_t done = 0;
   while (ok && done < bytes.size()) {
@@ -56,9 +63,20 @@ bool WriteBackup(const std::filesystem::path& path,
   std::wstring bak;
   if (!WithSuffix(path, L".bak", &bak)) return false;
   ::DeleteFileW(bak.c_str());
-  if (WriteNewFile(bak, bytes)) return true;
-  ::DeleteFileW(bak.c_str());
+  bool created = false;
+  if (WriteNewFile(bak, bytes, &created)) return true;
+  if (created) ::DeleteFileW(bak.c_str());
   return false;
+}
+
+bool CallWriter(const detail::FileWriter& write,
+                const std::filesystem::path& path,
+                std::string_view bytes) noexcept {
+  try {
+    return write && write(path, bytes);
+  } catch (...) {
+    return false;
+  }
 }
 
 struct Pending {
@@ -68,13 +86,15 @@ struct Pending {
 };
 
 // Puts back the first `count` files of `pending`, last first: the old bytes
-// through the same tmp-and-replace path, or deleted if there was no file.
-bool Restore(const std::vector<Pending>& pending, size_t count) noexcept {
+// through `write` (tmp-and-replace), or deleted if there was no file. Tries
+// every file even after a failure.
+bool Restore(const std::vector<Pending>& pending, size_t count,
+             const detail::FileWriter& write) noexcept {
   bool ok = true;
   for (size_t i = count; i-- > 0;) {
     const Pending& p = pending[i];
     if (p.existed) {
-      if (!WriteFileAtomic(p.change->path, p.old)) ok = false;
+      if (!CallWriter(write, p.change->path, p.old)) ok = false;
     } else if (!::DeleteFileW(p.change->path.c_str())) {
       const DWORD e = ::GetLastError();
       if (e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) ok = false;
@@ -146,8 +166,9 @@ bool WriteFileAtomic(const std::filesystem::path& path,
   // A ".tmp" left by an earlier failure (or a link put there) is removed,
   // never written through: the new one is created with CREATE_NEW.
   ::DeleteFileW(tmp.c_str());
-  if (!WriteNewFile(tmp, bytes)) {
-    ::DeleteFileW(tmp.c_str());
+  bool created = false;
+  if (!WriteNewFile(tmp, bytes, &created)) {
+    if (created) ::DeleteFileW(tmp.c_str());
     return false;
   }
   if (!::MoveFileExW(tmp.c_str(), path.c_str(),
@@ -158,8 +179,52 @@ bool WriteFileAtomic(const std::filesystem::path& path,
   return true;
 }
 
+bool WriteFileAtomicUnique(const std::filesystem::path& path,
+                           std::string_view bytes) noexcept {
+  std::wstring tmp;
+  bool created = false;
+  try {
+    std::random_device rd;
+    for (int attempt = 0; attempt < 8 && !created; ++attempt) {
+      const unsigned long long r =
+          (static_cast<unsigned long long>(rd()) << 32) ^ rd();
+      wchar_t suffix[64];
+      if (::swprintf_s(suffix, sizeof(suffix) / sizeof(suffix[0]),
+                       L".%lu-%016llx.tmp", ::GetCurrentProcessId(), r) < 0)
+        return false;
+      if (!WithSuffix(path, suffix, &tmp)) return false;
+      // Never deletes or opens an existing file: CREATE_NEW, and on a name
+      // clash another name.
+      if (WriteNewFile(tmp, bytes, &created)) break;
+      if (created) {
+        ::DeleteFileW(tmp.c_str());
+        return false;
+      }
+      if (::GetLastError() != ERROR_FILE_EXISTS &&
+          ::GetLastError() != ERROR_ALREADY_EXISTS)
+        return false;
+    }
+  } catch (...) {
+    if (created) ::DeleteFileW(tmp.c_str());
+    return false;
+  }
+  if (!created) return false;
+  if (!::MoveFileExW(tmp.c_str(), path.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    ::DeleteFileW(tmp.c_str());
+    return false;
+  }
+  return true;
+}
+
 SaveOutcome SaveAndDeploy(const std::vector<FileChange>& changes,
                           const std::function<bool()>& deploy) noexcept {
+  return detail::SaveAndDeployWith(changes, deploy, &WriteFileAtomic);
+}
+
+SaveOutcome detail::SaveAndDeployWith(const std::vector<FileChange>& changes,
+                                      const std::function<bool()>& deploy,
+                                      const FileWriter& write) noexcept {
   // Read every file first: nothing is written if one cannot be read.
   std::vector<Pending> pending;
   try {
@@ -184,19 +249,21 @@ SaveOutcome SaveAndDeploy(const std::vector<FileChange>& changes,
   for (size_t i = 0; i < pending.size(); ++i) {
     const Pending& p = pending[i];
     const bool ok = (!p.existed || WriteBackup(p.change->path, p.old)) &&
-                    WriteFileAtomic(p.change->path, p.change->bytes);
+                    CallWriter(write, p.change->path, p.change->bytes);
     if (!ok) {
       // File i is unchanged (the replace is one step); undo those before it.
-      Restore(pending, i);
-      return SaveOutcome::kWriteFailed;
+      return Restore(pending, i, write) ? SaveOutcome::kWriteFailed
+                                        : SaveOutcome::kRestoreFailed;
     }
   }
 
   if (CallDeploy(deploy)) return SaveOutcome::kSaved;
-  const bool restored = Restore(pending, pending.size());
-  const bool redeployed = CallDeploy(deploy);
-  return restored && redeployed ? SaveOutcome::kDeployFailedRestored
-                                : SaveOutcome::kRestoreFailed;
+  // A file that cannot be put back would only be deployed again as it is
+  // now: no second deploy then.
+  if (!Restore(pending, pending.size(), write))
+    return SaveOutcome::kRestoreFailed;
+  return CallDeploy(deploy) ? SaveOutcome::kDeployFailedRestored
+                            : SaveOutcome::kRestoreFailed;
 }
 
 }  // namespace kaoke::settings

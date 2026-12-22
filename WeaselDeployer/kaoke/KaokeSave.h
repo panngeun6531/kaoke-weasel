@@ -21,18 +21,34 @@ enum class SaveOutcome {
   kSaved,                 // written and deployed, or nothing to change
   kWriteFailed,           // a write failed; earlier writes undone, no deploy
   kDeployFailedRestored,  // deploy failed; old files back, second deploy ok
-  kRestoreFailed,         // deploy failed, and the restore or redeploy too
+  kRestoreFailed,         // a file could not be put back (after a failed
+                          // write or deploy), or the second deploy failed
 };
 
 // For each change whose bytes differ from the file on disk: copy the file to
 // "<path>.bak" (or remember it was absent), write "<path>.tmp" and move it
-// over the file (MoveFileExW, replace + write through). Then deploy(). If
-// deploy() returns false, every file is put back (a file that was absent is
-// deleted) and deploy() is called once more. When nothing differs, deploy()
-// is not called and the result is kSaved. ".bak" files are kept. Never
-// throws; an exception from deploy() counts as a failed deploy.
+// over the file (MoveFileExW, replace + write through). Then deploy().
+// - A write fails: the files already written are put back and deploy() is
+//   not called: kWriteFailed, or kRestoreFailed if one cannot be put back.
+// - deploy() returns false: every file is put back (a file that was absent
+//   is deleted) and, only if that worked, deploy() is called once more:
+//   kDeployFailedRestored if it succeeds; kRestoreFailed if a file cannot be
+//   put back (no second deploy then) or the second deploy fails.
+// When nothing differs, deploy() is not called and the result is kSaved.
+// ".bak" files are kept. Never throws; an exception from deploy() counts as
+// a failed deploy.
 SaveOutcome SaveAndDeploy(const std::vector<FileChange>& changes,
                           const std::function<bool()>& deploy) noexcept;
+
+namespace detail {
+// How SaveAndDeploy writes a file (and puts one back): WriteFileAtomic.
+using FileWriter =
+    std::function<bool(const std::filesystem::path&, std::string_view)>;
+// SaveAndDeploy with the writer replaced. For the unit tests only.
+SaveOutcome SaveAndDeployWith(const std::vector<FileChange>& changes,
+                              const std::function<bool()>& deploy,
+                              const FileWriter& write) noexcept;
+}  // namespace detail
 
 enum class ReadStatus { kOk, kAbsent, kTooBig, kFailed };
 
@@ -47,5 +63,12 @@ ReadStatus ReadFileCapped(const std::filesystem::path& path, size_t max_bytes,
 // left behind (unless it cannot even be deleted). Never throws.
 bool WriteFileAtomic(const std::filesystem::path& path,
                      std::string_view bytes) noexcept;
+
+// Like WriteFileAtomic, but the temporary file has a unique name in the same
+// folder ("<path>.<pid>-<random>.tmp", created with CREATE_NEW) and no
+// existing file is deleted or written except `path` itself. For files the
+// caller names (/kaoke-suggest's out-file). Never throws.
+bool WriteFileAtomicUnique(const std::filesystem::path& path,
+                           std::string_view bytes) noexcept;
 
 }  // namespace kaoke::settings

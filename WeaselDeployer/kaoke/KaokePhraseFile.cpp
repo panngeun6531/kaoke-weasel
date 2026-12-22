@@ -82,7 +82,7 @@ InputError ValidateFullWord(std::wstring_view word) {
       return InputError::kInvalidChar;
     }
   }
-  if (word.front() == L'#') return InputError::kInvalidChar;
+  if (word.front() == L'#') return InputError::kLeadingHash;
   if (word.front() == L' ' || word.back() == L' ')
     return InputError::kEdgeSpace;
   if (word.size() > 100) return InputError::kTooLong;

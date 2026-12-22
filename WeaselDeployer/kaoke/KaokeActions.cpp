@@ -49,7 +49,8 @@ std::optional<SelectKey> ParseMode(const std::wstring& arg) {
 }
 
 // /kaoke-suggest <full-word> <out-file>: the suggestions, one per line, as
-// UTF-8 without BOM, into the out-file only. No deploy.
+// UTF-8 without BOM, into the out-file only (through a uniquely named
+// temporary file next to it). No deploy.
 int Suggest(const std::wstring& word, const std::wstring& out_arg,
             const ActionPaths& paths) {
   if (ValidateFullWord(word) != InputError::kNone) return kExitBadInput;
@@ -67,7 +68,9 @@ int Suggest(const std::wstring& word, const std::wstring& out_arg,
     text += utf8;
     text += '\n';
   }
-  return WriteFileAtomic(out, text) ? kExitDone : kExitFailed;
+  // R8: only the out-file is written; its temporary file has a unique name
+  // and no other file is deleted.
+  return WriteFileAtomicUnique(out, text) ? kExitDone : kExitFailed;
 }
 
 // /kaoke-select-key space|enter|both
