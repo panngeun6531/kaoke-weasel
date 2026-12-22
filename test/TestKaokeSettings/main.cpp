@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../WeaselDeployer/kaoke/KaokePhraseFile.h"
 #include "../../WeaselDeployer/kaoke/KaokeSuggest.h"
 
 using namespace kaoke::settings;
@@ -155,6 +156,121 @@ static void test_real_dictionary() {
   CHECK(First(SuggestShortWords(*d, L"ສະບາຍດີຫຼາຍ")) == L"sbdl");
 }
 
+static void test_dict_crlf_bom() {
+  auto d = Dictionary::FromUtf8(
+      "\xEF\xBB\xBF" "---\r\nname: x\r\n...\r\nword\tcode\t5\r\n");
+  const auto* r = d.Find(L"word");
+  CHECK(r != nullptr);
+  if (r) {
+    CHECK(r->size() == 1);
+    CHECK((*r)[0].code == L"code");
+    CHECK((*r)[0].weight == 5);
+  }
+}
+
+static std::wstring Rep(wchar_t c, size_t n) { return std::wstring(n, c); }
+
+static void test_validate_short() {
+  CHECK(ValidateShortWord(L"khj") == InputError::kNone);
+  CHECK(ValidateShortWord(L"a") == InputError::kNone);
+  CHECK(ValidateShortWord(Rep(L'a', 32)) == InputError::kNone);
+  CHECK(ValidateShortWord(Rep(L'a', 33)) == InputError::kTooLong);
+  CHECK(ValidateShortWord(L"KHJ") == InputError::kNotAz);
+  CHECK(ValidateShortWord(L"kh j") == InputError::kNotAz);
+  CHECK(ValidateShortWord(L"k`") == InputError::kNotAz);
+  CHECK(ValidateShortWord(L"\u0E81") == InputError::kNotAz);
+  CHECK(ValidateShortWord(L"") == InputError::kEmpty);
+}
+
+static void test_validate_full() {
+  CHECK(ValidateFullWord(L"ຂ້ອຍຮັກເຈົ້າ") == InputError::kNone);
+  CHECK(ValidateFullWord(L"ສະບາຍດີ ຫຼາຍ") == InputError::kNone);
+  CHECK(ValidateFullWord(L"a\tb") == InputError::kControlChar);
+  CHECK(ValidateFullWord(L"a\nb") == InputError::kControlChar);
+  CHECK(ValidateFullWord(L"a\rb") == InputError::kControlChar);
+  CHECK(ValidateFullWord(L"a\x85") == InputError::kControlChar);
+  CHECK(ValidateFullWord(L"a\x7f") == InputError::kControlChar);
+  CHECK(ValidateFullWord(L"a\u2028") == InputError::kControlChar);
+  CHECK(ValidateFullWord(L"a\u2029") == InputError::kControlChar);
+  CHECK(ValidateFullWord(Rep(L'a', 100)) == InputError::kNone);
+  CHECK(ValidateFullWord(Rep(L'a', 101)) == InputError::kTooLong);
+  CHECK(ValidateFullWord(L"") == InputError::kEmpty);
+}
+
+static const std::string kPhraseInput =
+    "\xEF\xBB\xBF" "# mine\r\nສະບາຍດີຫຼາຍ\tsbdl\t9\r\nweird line\r\n"
+    "ຂ້ອຍ\tKHOI\r\nຮັກ\th";
+
+static void test_phrase_file_round_trip_and_minimal_edits() {
+  auto f = PhraseFile::Parse(kPhraseInput);
+  CHECK(f.has_value());
+  if (!f) return;
+  CHECK(f->Serialize() == kPhraseInput);
+  auto e = f->Entries();
+  CHECK(e.size() == 2);
+  if (e.size() == 2) {
+    CHECK(e[0].line == 1 && e[0].word == L"ສະບາຍດີຫຼາຍ" && e[0].code == L"sbdl");
+    CHECK(e[1].line == 4 && e[1].word == L"ຮັກ" && e[1].code == L"h");
+  }
+  {
+    auto g = *f;
+    g.Add(L"ຂ້ອຍຮັກເຈົ້າ", L"khj");
+    CHECK(g.Serialize() == kPhraseInput + "\r\n" + "ຂ້ອຍຮັກເຈົ້າ\tkhj\r\n");
+  }
+  {
+    auto g = *f;
+    g.Update(1, L"ສະບາຍດີຫຼາຍໆ", L"sbdl");
+    CHECK(g.Serialize() ==
+          "\xEF\xBB\xBF" "# mine\r\nສະບາຍດີຫຼາຍໆ\tsbdl\t9\r\nweird line\r\n"
+          "ຂ້ອຍ\tKHOI\r\nຮັກ\th");
+  }
+  {
+    auto g = *f;
+    g.Remove(4);
+    CHECK(g.Serialize() ==
+          "\xEF\xBB\xBF" "# mine\r\nສະບາຍດີຫຼາຍ\tsbdl\t9\r\nweird line\r\n"
+          "ຂ້ອຍ\tKHOI\r\n");
+  }
+  {  // not an entry: nothing happens
+    auto g = *f;
+    g.Remove(2);
+    g.Update(0, L"x", L"y");
+    g.Remove(99);
+    CHECK(g.Serialize() == kPhraseInput);
+  }
+}
+
+static void test_phrase_invalid_utf8() {
+  CHECK(!PhraseFile::Parse(std::string("\xff\xfe\x00", 3)).has_value());
+}
+
+static void test_phrase_duplicates() {
+  auto f = PhraseFile::Parse(kPhraseInput);
+  CHECK(f.has_value());
+  if (!f) return;
+  auto d = f->DuplicateCodes(L"sbdl", std::nullopt);
+  CHECK(d.size() == 1 && d[0] == L"ສະບາຍດີຫຼາຍ");
+  CHECK(f->DuplicateCodes(L"sbdl", size_t(1)).empty());
+}
+
+static void test_phrase_empty_file() {
+  auto f = PhraseFile::Parse("");
+  CHECK(f.has_value());
+  if (!f) return;
+  f->Add(L"word", L"code");
+  CHECK(f->Serialize() == "word\tcode\n");
+}
+
+static void test_phrase_entry_edges() {
+  // trailing spaces in the code are trimmed; a CR is not part of the code;
+  // spaces around the word make the row not an entry.
+  auto f = PhraseFile::Parse("a\tcode  \r\n a\tcode\r\na \tcode\nb\tco de\n");
+  CHECK(f.has_value());
+  if (!f) return;
+  auto e = f->Entries();
+  CHECK(e.size() == 1 && e[0].line == 0 && e[0].code == L"code");
+}
+
 int wmain(int argc, wchar_t** argv) {
   if (argc < 2) {
     std::printf("usage: TestKaokeSettings <repo-root>\n");
@@ -175,6 +291,14 @@ int wmain(int argc, wchar_t** argv) {
   test_suggest_too_long_gives_nothing();
   test_suggest_max_one();
   test_real_dictionary();
+  test_dict_crlf_bom();
+  test_validate_short();
+  test_validate_full();
+  test_phrase_file_round_trip_and_minimal_edits();
+  test_phrase_invalid_utf8();
+  test_phrase_duplicates();
+  test_phrase_empty_file();
+  test_phrase_entry_edges();
   if (g_failures) {
     std::printf("%d check(s) failed\n", g_failures);
     return 1;

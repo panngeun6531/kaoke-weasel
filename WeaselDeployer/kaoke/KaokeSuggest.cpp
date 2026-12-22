@@ -238,7 +238,6 @@ static std::vector<std::wstring> SuggestImpl(const Dictionary& dict,
       AddUnique(&result, s);
     }
   }
-  if (result.size() > max) result.resize(max);
   return result;
 }
 
