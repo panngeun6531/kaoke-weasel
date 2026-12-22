@@ -553,6 +553,27 @@ static void test_yaml_refuses() {
       "- a\n- b\n",                                             // a list
       "patch:\n- a\n",                                          // patch list
       "a: 1\n...\npatch:\n",                                    // end marker
+      // M1: a bracketed list or map spanning lines
+      "patch:\n  \"key_binder/bindings/+\":\n    - { when: always,\n"
+      "  accept: a, send: b }\n",
+      "patch:\n  a: { x: 1,\nb: 2 }\n",
+      "patch:\n  a: [ 1,\n    2 ]\n",
+      // L1: a double-quoted key with a backslash escape
+      "\"pat\\x63h\":\n  a: 1\n",
+      "patch:\n  \"key_binder\\/bindings/+\":\n    - x\n",
+      // L2: include / merge keys at the top level or in patch
+      "patch:\n  __include: common:/patch\n",
+      "patch:\n  <<: *base\n",
+      "patch:\n  \"__patch\": x\n",
+      "patch:\n  '__append': x\n",
+      "patch:\n  __merge: x\n",
+      "patch:\n  \"<<\": *base\n",
+      "__include: common:/patch\npatch:\n  a: 1\n",
+      // L3: keep-chomping block scalars
+      "patch:\n  \"x\": |+\n    text\n\nfoo: 1\n",
+      "patch:\n  x: >+\n    text\n",
+      "patch:\n  x: |2+\n    text\n",
+      "patch:\n  x: >+1\n    text\n",
   };
   for (const std::string& in : bad) {
     for (SelectKey m : kModes) {
@@ -673,6 +694,62 @@ static void test_yaml_no_patch_and_unterminated() {
             "\n");
 }
 
+static void test_yaml_line_endings() {
+  {  // mixed: new lines follow the first terminator, the others keep theirs
+    const std::string in = "patch:\r\n  a: 1\n  b: 2\r\n";
+    auto e = ApplySelectKey(in, SelectKey::kEnter);
+    CHECK(!e.refused);
+    CHECK(e.text == "patch:\r\n  " + kProc + "\r\n  a: 1\n  b: 2\r\n  " + kKey +
+                        "\r\n    " + kEnterE + "\r\n");
+    CHECK(ApplySelectKey(e.text, SelectKey::kSpace).text == in);
+    const std::string lf_first = "a: 1\nb: 2\r\n";
+    auto b = ApplySelectKey(lf_first, SelectKey::kBoth);
+    CHECK(!b.refused);
+    CHECK(b.text == lf_first + "patch:\n  " + kKey + "\n    " + kBothE + "\n");
+    CHECK(ApplySelectKey(b.text, SelectKey::kSpace).text == lf_first);
+  }
+  {  // BOM-only file
+    const std::string bom = "\xEF\xBB\xBF";
+    std::string enter;
+    CHECK(ReadGolden(L"select_key_enter.custom.yaml", &enter));
+    CHECK(ReadSelectKey(bom) == SelectKey::kSpace);
+    CHECK(ApplySelectKey(bom, SelectKey::kSpace).text == bom);
+    auto e = ApplySelectKey(bom, SelectKey::kEnter);
+    CHECK(!e.refused && e.text == bom + enter);
+    CHECK(ApplySelectKey(e.text, SelectKey::kSpace).text == bom);
+  }
+  {  // "---" then patch: with CRLF
+    const std::string in = "---\r\npatch:\r\n  a: 1\r\n";
+    auto b = ApplySelectKey(in, SelectKey::kBoth);
+    CHECK(!b.refused);
+    CHECK(b.text == "---\r\npatch:\r\n  a: 1\r\n  " + kKey + "\r\n    " +
+                        kBothE + "\r\n");
+    CHECK(ApplySelectKey(b.text, SelectKey::kSpace).text == in);
+  }
+}
+
+static void test_yaml_documented_behaviour() {
+  // A user's own bare `  "key_binder/bindings/+":` with no entries is
+  // removed by Enter/Both then Space: it cannot be told apart from the key
+  // line the editor writes (ruling T4-b). Nothing else changes.
+  const std::string in = "patch:\n  a: 1\n  \"key_binder/bindings/+\":\n";
+  for (SelectKey m : {SelectKey::kEnter, SelectKey::kBoth}) {
+    auto on = ApplySelectKey(in, m);
+    CHECK(!on.refused);
+    CHECK(Count(on.text, "key_binder/bindings/+") == 1);
+    CHECK(ApplySelectKey(on.text, SelectKey::kSpace).text == "patch:\n  a: 1\n");
+  }
+  // Space alone leaves it: this call removed no managed line.
+  CHECK(ApplySelectKey(in, SelectKey::kSpace).text == in);
+  // Single-line flow items are fine; only multi-line ones are refused.
+  const std::string flow =
+      "patch:\n  \"key_binder/bindings/+\":\n    - { when: always, accept: a, "
+      "send: b }\n  \"menu\": { page_size: 7 }\n";
+  auto f = ApplySelectKey(flow, SelectKey::kBoth);
+  CHECK(!f.refused);
+  CHECK(ApplySelectKey(f.text, SelectKey::kSpace).text == flow);
+}
+
 int wmain(int argc, wchar_t** argv) {
   if (argc < 2) {
     std::printf("usage: TestKaokeSettings <repo-root>\n");
@@ -715,6 +792,8 @@ int wmain(int argc, wchar_t** argv) {
   test_yaml_items_at_key_indent();
   test_yaml_comments_and_block_scalars();
   test_yaml_no_patch_and_unterminated();
+  test_yaml_line_endings();
+  test_yaml_documented_behaviour();
   if (g_failures) {
     std::printf("%d check(s) failed\n", g_failures);
     return 1;

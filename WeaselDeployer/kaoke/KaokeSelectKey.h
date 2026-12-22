@@ -14,11 +14,13 @@ namespace kaoke::settings {
 enum class SelectKey { kSpace, kEnter, kBoth };
 
 struct YamlEdit {
+  // Callers branch on this first: when set, the file must not be written.
   bool refused;
-  // The new file. When refused it equals the input (or, only if even copying
-  // the input failed, is empty: never write `text` when `refused` is set).
+  // The new file. When refused it is a copy of the input, or empty if even
+  // that copy failed; either way it is not to be written.
   std::string text;
-  // Short English reason, shown in the window. Empty unless refused.
+  // Short English reason, shown in the window. Empty unless refused; set
+  // whenever it can be (a fixed text if memory ran out).
   std::wstring reason;
 };
 
