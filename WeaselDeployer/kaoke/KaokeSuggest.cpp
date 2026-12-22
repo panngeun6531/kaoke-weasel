@@ -1,5 +1,7 @@
 #include "KaokeSuggest.h"
 
+#include "KaokeUtf8.h"
+
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -15,20 +17,6 @@
 namespace kaoke::settings {
 
 namespace {
-
-// Strict UTF-8 decode. Returns false on invalid input.
-bool DecodeUtf8(std::string_view in, std::wstring* out) {
-  out->clear();
-  if (in.empty()) return true;
-  if (in.size() > static_cast<size_t>(INT_MAX)) return false;
-  const int n = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, in.data(),
-                                      static_cast<int>(in.size()), nullptr, 0);
-  if (n <= 0) return false;
-  out->resize(static_cast<size_t>(n));
-  return ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, in.data(),
-                               static_cast<int>(in.size()), out->data(),
-                               n) == n;
-}
 
 // Weight column: digits only (optional leading '-'); anything else is 0.
 long long ParseWeight(std::wstring_view s) {
@@ -95,7 +83,7 @@ std::optional<Dictionary> Dictionary::TryFromUtf8(
 std::optional<Dictionary> Dictionary::Parse(std::string_view text) {
   Dictionary d;
   std::wstring w;
-  if (!DecodeUtf8(text, &w)) return std::nullopt;
+  if (!DecodeUtf8Strict(text, &w)) return std::nullopt;
   std::wstring_view all(w);
   if (!all.empty() && all.front() == 0xFEFF) all.remove_prefix(1);
 

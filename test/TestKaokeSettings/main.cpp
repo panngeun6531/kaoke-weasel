@@ -195,6 +195,15 @@ static void test_validate_full() {
   CHECK(ValidateFullWord(Rep(L'a', 100)) == InputError::kNone);
   CHECK(ValidateFullWord(Rep(L'a', 101)) == InputError::kTooLong);
   CHECK(ValidateFullWord(L"") == InputError::kEmpty);
+  CHECK(ValidateFullWord(L" a") == InputError::kEdgeSpace);
+  CHECK(ValidateFullWord(L"a ") == InputError::kEdgeSpace);
+  CHECK(ValidateFullWord(L"#a") == InputError::kInvalidChar);
+  CHECK(ValidateFullWord(L"a#") == InputError::kNone);
+  CHECK(ValidateFullWord(L"a\xD800") == InputError::kInvalidChar);
+  CHECK(ValidateFullWord(L"\xDC00" L"a") == InputError::kInvalidChar);
+  CHECK(ValidateFullWord(L"a\xD83D\xDE00") == InputError::kNone);
+  CHECK(ValidateFullWord(L"a\xFEFF") == InputError::kInvalidChar);
+  CHECK(ValidateFullWord(L"\xFEFF" L"a") == InputError::kInvalidChar);
 }
 
 static const std::string kPhraseInput =
@@ -214,28 +223,28 @@ static void test_phrase_file_round_trip_and_minimal_edits() {
   }
   {
     auto g = *f;
-    g.Add(L"ຂ້ອຍຮັກເຈົ້າ", L"khj");
+    CHECK(g.Add(L"ຂ້ອຍຮັກເຈົ້າ", L"khj"));
     CHECK(g.Serialize() == kPhraseInput + "\r\n" + "ຂ້ອຍຮັກເຈົ້າ\tkhj\r\n");
   }
   {
     auto g = *f;
-    g.Update(1, L"ສະບາຍດີຫຼາຍໆ", L"sbdl");
+    CHECK(g.Update(e[0], L"ສະບາຍດີຫຼາຍໆ", L"sbdl"));
     CHECK(g.Serialize() ==
           "\xEF\xBB\xBF" "# mine\r\nສະບາຍດີຫຼາຍໆ\tsbdl\t9\r\nweird line\r\n"
           "ຂ້ອຍ\tKHOI\r\nຮັກ\th");
   }
   {
     auto g = *f;
-    g.Remove(4);
+    CHECK(g.Remove(e[1]));
     CHECK(g.Serialize() ==
           "\xEF\xBB\xBF" "# mine\r\nສະບາຍດີຫຼາຍ\tsbdl\t9\r\nweird line\r\n"
           "ຂ້ອຍ\tKHOI\r\n");
   }
   {  // not an entry: nothing happens
     auto g = *f;
-    g.Remove(2);
-    g.Update(0, L"x", L"y");
-    g.Remove(99);
+    CHECK(!g.Remove({2, L"weird line", L"x"}));
+    CHECK(!g.Update({0, L"x", L"y"}, L"x", L"y"));
+    CHECK(!g.Remove({99, L"x", L"y"}));
     CHECK(g.Serialize() == kPhraseInput);
   }
 }
@@ -257,7 +266,7 @@ static void test_phrase_empty_file() {
   auto f = PhraseFile::Parse("");
   CHECK(f.has_value());
   if (!f) return;
-  f->Add(L"word", L"code");
+  CHECK(f->Add(L"word", L"code"));
   CHECK(f->Serialize() == "word\tcode\n");
 }
 
@@ -269,6 +278,86 @@ static void test_phrase_entry_edges() {
   if (!f) return;
   auto e = f->Entries();
   CHECK(e.size() == 1 && e[0].line == 0 && e[0].code == L"code");
+}
+
+static void test_phrase_validated_words_are_listed() {
+  const wchar_t* words[] = {L"a",       L"a#",        L" a",   L"a ",
+                            L"#a",      L"a\xD83D\xDE00", L"a\xD800", L"\xFEFF" L"a",
+                            L"a b",     L"ສະບາຍດີ", L"a\x85", L"x\xFEFF"};
+  for (const wchar_t* w : words) {
+    auto f = PhraseFile::Parse("");
+    CHECK(f.has_value());
+    if (!f) continue;
+    const bool ok = ValidateFullWord(w) == InputError::kNone;
+    CHECK(f->Add(w, L"abc") == ok);
+    auto e = f->Entries();
+    CHECK(e.size() == (ok ? 1u : 0u));
+    if (ok && e.size() == 1) CHECK(e[0].word == w);
+  }
+}
+
+static void test_phrase_stale_and_invalid_edits() {
+  auto f = PhraseFile::Parse("a\tone\nb\ttwo\nc\tthree\n");
+  CHECK(f.has_value());
+  if (!f) return;
+  auto e = f->Entries();
+  CHECK(e.size() == 3);
+  if (e.size() != 3) return;
+  CHECK(f->Remove(e[0]));
+  const std::string after = f->Serialize();
+  CHECK(after == "b\ttwo\nc\tthree\n");
+  // e[1] and e[2] are stale now: their line indices moved.
+  CHECK(!f->Remove(e[2]));
+  CHECK(!f->Update(e[1], L"z", L"zz"));
+  CHECK(!f->Remove(e[1]));
+  CHECK(f->Serialize() == after);
+  // invalid input
+  CHECK(!f->Add(L"a\tb", L"abc"));
+  CHECK(!f->Add(L"", L"abc"));
+  CHECK(!f->Add(L"x", L"AB"));
+  CHECK(!f->Add(L"x", L""));
+  auto e2 = f->Entries();
+  CHECK(!f->Update(e2[0], L"a\nb", L"abc"));
+  CHECK(!f->Update(e2[0], L"ok", L"A"));
+  CHECK(f->Serialize() == after);
+}
+
+static void test_phrase_terminators() {
+  {  // bare CR on an unterminated last line is not part of the code
+    auto f = PhraseFile::Parse("a\tcode\r");
+    CHECK(f.has_value());
+    if (f) {
+      auto e = f->Entries();
+      CHECK(e.size() == 1 && e[0].code == L"code");
+      CHECK(f->Add(L"b", L"bb"));
+      CHECK(f->Serialize() == "a\tcode\r\nb\tbb\n");
+    }
+  }
+  {  // LF-only file: new line uses LF
+    auto f = PhraseFile::Parse("a\tone\nb\ttwo");
+    CHECK(f.has_value());
+    if (f) {
+      CHECK(f->Add(L"c", L"cc"));
+      CHECK(f->Serialize() == "a\tone\nb\ttwo\nc\tcc\n");
+    }
+  }
+  {  // last line already terminated: no blank line
+    auto f = PhraseFile::Parse("a\tone\r\n");
+    CHECK(f.has_value());
+    if (f) {
+      CHECK(f->Add(L"c", L"cc"));
+      CHECK(f->Serialize() == "a\tone\r\nc\tcc\r\n");
+    }
+  }
+  {  // Update on a line without a weight: no stray tab
+    auto f = PhraseFile::Parse("a\tone\r\n");
+    CHECK(f.has_value());
+    if (f) {
+      auto e = f->Entries();
+      CHECK(e.size() == 1 && f->Update(e[0], L"b", L"two"));
+      CHECK(f->Serialize() == "b\ttwo\r\n");
+    }
+  }
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -299,6 +388,9 @@ int wmain(int argc, wchar_t** argv) {
   test_phrase_duplicates();
   test_phrase_empty_file();
   test_phrase_entry_edges();
+  test_phrase_validated_words_are_listed();
+  test_phrase_stale_and_invalid_edits();
+  test_phrase_terminators();
   if (g_failures) {
     std::printf("%d check(s) failed\n", g_failures);
     return 1;

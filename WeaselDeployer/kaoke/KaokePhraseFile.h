@@ -12,12 +12,21 @@
 
 namespace kaoke::settings {
 
-enum class InputError { kNone, kEmpty, kNotAz, kTooLong, kControlChar };
+enum class InputError {
+  kNone,
+  kEmpty,
+  kNotAz,
+  kTooLong,
+  kControlChar,
+  kEdgeSpace,    // leading or trailing U+0020
+  kInvalidChar,  // leading '#', unpaired surrogate, or U+FEFF
+};
 
 // ^[a-z]{1,32}$
 InputError ValidateShortWord(std::wstring_view code);
 // 1-100 UTF-16 units; no char below U+0020, none of U+007F-U+009F,
-// U+2028, U+2029.
+// U+2028, U+2029; no leading/trailing space; no leading '#'; no unpaired
+// surrogate; no U+FEFF. Anything accepted here is listed by Entries().
 InputError ValidateFullWord(std::wstring_view word);
 
 struct PhraseEntry {
@@ -33,13 +42,18 @@ class PhraseFile {
   // Rows "word<TAB>code[<TAB>weight]" with a valid word and a valid code,
   // in file order.
   std::vector<PhraseEntry> Entries() const;
-  // The caller validates first; these do not re-validate.
-  void Add(std::wstring_view word, std::wstring_view code);
-  // Keeps the weight field of that line. Does nothing if `line` is not an
-  // entry.
-  void Update(size_t line, std::wstring_view word, std::wstring_view code);
-  // Does nothing if `line` is not an entry.
-  void Remove(size_t line);
+  // Re-validate both fields; false (no change) if invalid or the encoding
+  // fails.
+  bool Add(std::wstring_view word, std::wstring_view code);
+  // False (no change) unless line expected.line is still an entry whose word
+  // AND code equal expected's, and the new values are valid. Keeps the
+  // weight field.
+  bool Update(const PhraseEntry& expected, std::wstring_view word,
+              std::wstring_view code);
+  // False (no change) unless the line still matches expected word+code.
+  // NOTE: Remove shifts the indices of later lines, so callers must re-read
+  // Entries() after every change.
+  bool Remove(const PhraseEntry& expected);
   // Full words that already use `code`.
   std::vector<std::wstring> DuplicateCodes(
       std::wstring_view code, std::optional<size_t> except_line) const;

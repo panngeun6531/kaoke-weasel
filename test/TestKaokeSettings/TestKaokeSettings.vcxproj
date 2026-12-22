@@ -46,10 +46,12 @@
     <ClCompile Include="main.cpp" />
     <ClCompile Include="..\..\WeaselDeployer\kaoke\KaokeSuggest.cpp" />
     <ClCompile Include="..\..\WeaselDeployer\kaoke\KaokePhraseFile.cpp" />
+    <ClCompile Include="..\..\WeaselDeployer\kaoke\KaokeUtf8.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\WeaselDeployer\kaoke\KaokeSuggest.h" />
     <ClInclude Include="..\..\WeaselDeployer\kaoke\KaokePhraseFile.h" />
+    <ClInclude Include="..\..\WeaselDeployer\kaoke\KaokeUtf8.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="testdata\mini.dict.yaml" />

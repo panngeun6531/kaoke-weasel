@@ -1,49 +1,20 @@
 #include "KaokePhraseFile.h"
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include "KaokeUtf8.h"
 
-#include <climits>
 #include <utility>
 
 namespace kaoke::settings {
 
 namespace {
 
-bool DecodeUtf8(std::string_view in, std::wstring* out) {
-  out->clear();
-  if (in.empty()) return true;
-  if (in.size() > static_cast<size_t>(INT_MAX)) return false;
-  const int n = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, in.data(),
-                                      static_cast<int>(in.size()), nullptr, 0);
-  if (n <= 0) return false;
-  out->resize(static_cast<size_t>(n));
-  return ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, in.data(),
-                               static_cast<int>(in.size()), out->data(),
-                               n) == n;
-}
-
-std::string EncodeUtf8(std::wstring_view in) {
-  if (in.empty() || in.size() > static_cast<size_t>(INT_MAX)) return {};
-  const int n = ::WideCharToMultiByte(CP_UTF8, 0, in.data(),
-                                      static_cast<int>(in.size()), nullptr, 0,
-                                      nullptr, nullptr);
-  if (n <= 0) return {};
-  std::string out(static_cast<size_t>(n), '\0');
-  ::WideCharToMultiByte(CP_UTF8, 0, in.data(), static_cast<int>(in.size()),
-                        out.data(), n, nullptr, nullptr);
-  return out;
-}
-
 // Splits the terminator ("\n", "\r\n" or none) off a raw line.
 std::string_view Body(std::string_view raw, std::string_view* term) {
   size_t n = raw.size();
-  if (n > 0 && raw[n - 1] == '\n') {
-    --n;
-    if (n > 0 && raw[n - 1] == '\r') --n;
-  }
+  if (n > 0 && raw[n - 1] == '\n') --n;
+  // A "\r" before the "\n", or a bare "\r" ending an unterminated last line,
+  // is part of the terminator, never of the code.
+  if (n > 0 && raw[n - 1] == '\r') --n;
   *term = raw.substr(n);
   return raw.substr(0, n);
 }
@@ -61,18 +32,15 @@ bool ParseEntry(std::string_view raw, Fields* f) {
   std::string_view body = Body(raw, &term);
   const size_t t1 = body.find('\t');
   if (t1 == std::string_view::npos || t1 == 0) return false;
-  if (body.front() == '#') return false;
   std::string_view rest = body.substr(t1 + 1);
   const size_t t2 = rest.find('\t');
   std::string_view code_b = rest.substr(0, t2);
   std::string_view suffix =
       t2 == std::string_view::npos ? std::string_view() : rest.substr(t2);
   std::wstring word, code;
-  if (!DecodeUtf8(body.substr(0, t1), &word)) return false;
-  if (!DecodeUtf8(code_b, &code)) return false;
+  if (!DecodeUtf8Strict(body.substr(0, t1), &word)) return false;
+  if (!DecodeUtf8Strict(code_b, &code)) return false;
   while (!code.empty() && code.back() == L' ') code.pop_back();
-  if (word.empty() || word.front() == L' ' || word.back() == L' ')
-    return false;
   if (ValidateFullWord(word) != InputError::kNone) return false;
   if (ValidateShortWord(code) != InputError::kNone) return false;
   f->word = std::move(word);
@@ -80,6 +48,12 @@ bool ParseEntry(std::string_view raw, Fields* f) {
   f->suffix.assign(suffix);
   f->term.assign(term);
   return true;
+}
+
+bool Matches(const std::vector<std::string>& lines, const PhraseEntry& e,
+             Fields* f) {
+  return e.line < lines.size() && ParseEntry(lines[e.line], f) &&
+         f->word == e.word && f->code == e.code;
 }
 
 }  // namespace
@@ -94,18 +68,32 @@ InputError ValidateShortWord(std::wstring_view code) {
 
 InputError ValidateFullWord(std::wstring_view word) {
   if (word.empty()) return InputError::kEmpty;
-  for (wchar_t c : word) {
+  for (size_t i = 0; i < word.size(); ++i) {
+    const wchar_t c = word[i];
     if (c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0x2028 || c == 0x2029)
       return InputError::kControlChar;
+    if (c == 0xFEFF) return InputError::kInvalidChar;
+    if (c >= 0xD800 && c <= 0xDBFF) {
+      if (i + 1 < word.size() && word[i + 1] >= 0xDC00 && word[i + 1] <= 0xDFFF)
+        ++i;
+      else
+        return InputError::kInvalidChar;
+    } else if (c >= 0xDC00 && c <= 0xDFFF) {
+      return InputError::kInvalidChar;
+    }
   }
+  if (word.front() == L'#') return InputError::kInvalidChar;
+  if (word.front() == L' ' || word.back() == L' ')
+    return InputError::kEdgeSpace;
   if (word.size() > 100) return InputError::kTooLong;
   return InputError::kNone;
 }
 
 std::optional<PhraseFile> PhraseFile::Parse(std::string_view bytes) noexcept {
   try {
+    // The whole-file decode is for validation only; lines stay raw bytes.
     std::wstring tmp;
-    if (!DecodeUtf8(bytes, &tmp)) return std::nullopt;
+    if (!DecodeUtf8Strict(bytes, &tmp)) return std::nullopt;
     PhraseFile f;
     if (bytes.substr(0, 3) == "\xEF\xBB\xBF") {
       f.bom_ = "\xEF\xBB\xBF";
@@ -131,12 +119,17 @@ std::vector<PhraseEntry> PhraseFile::Entries() const {
   return out;
 }
 
-void PhraseFile::Add(std::wstring_view word, std::wstring_view code) {
+bool PhraseFile::Add(std::wstring_view word, std::wstring_view code) {
+  if (ValidateFullWord(word) != InputError::kNone ||
+      ValidateShortWord(code) != InputError::kNone)
+    return false;
+  std::string w, k;
+  if (!EncodeUtf8Strict(word, &w) || !EncodeUtf8Strict(code, &k)) return false;
   std::string nl = "\n";
   for (const auto& l : lines_) {
     std::string_view term;
     Body(l, &term);
-    if (!term.empty()) {
+    if (!term.empty() && term.back() == '\n') {
       if (term == "\r\n") nl = "\r\n";
       break;
     }
@@ -144,22 +137,34 @@ void PhraseFile::Add(std::wstring_view word, std::wstring_view code) {
   if (!lines_.empty()) {
     std::string_view term;
     Body(lines_.back(), &term);
-    if (term.empty()) lines_.back() += nl;
+    if (term.empty()) {
+      lines_.back() += nl;
+    } else if (term == "\r") {  // bare CR at the end: complete it
+      lines_.back() += '\n';
+    }
   }
-  lines_.push_back(EncodeUtf8(word) + "\t" + EncodeUtf8(code) + nl);
+  lines_.push_back(w + "\t" + k + nl);
+  return true;
 }
 
-void PhraseFile::Update(size_t line, std::wstring_view word,
+bool PhraseFile::Update(const PhraseEntry& expected, std::wstring_view word,
                         std::wstring_view code) {
+  if (ValidateFullWord(word) != InputError::kNone ||
+      ValidateShortWord(code) != InputError::kNone)
+    return false;
   Fields f;
-  if (line >= lines_.size() || !ParseEntry(lines_[line], &f)) return;
-  lines_[line] = EncodeUtf8(word) + "\t" + EncodeUtf8(code) + f.suffix + f.term;
+  if (!Matches(lines_, expected, &f)) return false;
+  std::string w, k;
+  if (!EncodeUtf8Strict(word, &w) || !EncodeUtf8Strict(code, &k)) return false;
+  lines_[expected.line] = w + "\t" + k + f.suffix + f.term;
+  return true;
 }
 
-void PhraseFile::Remove(size_t line) {
+bool PhraseFile::Remove(const PhraseEntry& expected) {
   Fields f;
-  if (line >= lines_.size() || !ParseEntry(lines_[line], &f)) return;
-  lines_.erase(lines_.begin() + static_cast<std::ptrdiff_t>(line));
+  if (!Matches(lines_, expected, &f)) return false;
+  lines_.erase(lines_.begin() + static_cast<std::ptrdiff_t>(expected.line));
+  return true;
 }
 
 std::vector<std::wstring> PhraseFile::DuplicateCodes(
