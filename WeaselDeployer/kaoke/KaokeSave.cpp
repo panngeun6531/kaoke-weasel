@@ -20,6 +20,59 @@ constexpr size_t kMaxSavedFileBytes = 64u * 1024u * 1024u;
 // ReadFile and WriteFile take a DWORD count: work in chunks below that.
 constexpr size_t kChunk = 1u << 30;
 
+// librime records each source file's last-write time in whole seconds
+// (__build_info/timestamps, a time_t) and rebuilds only when that number
+// changes: a file rewritten within the same second as the version it last
+// built from is not rebuilt. So a replaced user file gets a last-write time
+// in a later whole second than the file it replaces.
+//
+// librime converts a file time to time_t as tp - file_clock::now() +
+// system_clock::now() (rime/common.h, to_time_t), which can land a few
+// microseconds either side of the true time: a time on or next to a whole
+// second may be read as either second. So the new time is put in the middle
+// of a second (".5"), and that second is the one after old + 0.5 s: at least
+// half a second away from anything the old time can be read as.
+constexpr ULONGLONG kTicksPerSecond = 10000000ull;  // FILETIME: 100 ns
+constexpr ULONGLONG kHalfSecond = kTicksPerSecond / 2;
+// The longest the fallback below waits for the clock (the target is at most
+// 2 s ahead of an old time in the current second).
+constexpr ULONGLONG kMaxWaitTicks = 3 * kTicksPerSecond;
+
+ULONGLONG Ticks(const FILETIME& ft) {
+  return (static_cast<ULONGLONG>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+}
+
+FILETIME ToFileTime(ULONGLONG ticks) {
+  FILETIME ft;
+  ft.dwLowDateTime = static_cast<DWORD>(ticks & 0xFFFFFFFFull);
+  ft.dwHighDateTime = static_cast<DWORD>(ticks >> 32);
+  return ft;
+}
+
+ULONGLONG NowTicks() {
+  FILETIME ft;
+  ::GetSystemTimeAsFileTime(&ft);
+  return Ticks(ft);
+}
+
+// The middle of the whole second after the one `old + 0.5 s` is in: a later
+// whole second than any `old` can be read as (see kTicksPerSecond). FILETIME
+// and time_t seconds line up: 1601 to 1970 is a whole number of seconds.
+ULONGLONG LaterSecond(ULONGLONG old) {
+  return ((old + kHalfSecond) / kTicksPerSecond + 1) * kTicksPerSecond +
+         kHalfSecond;
+}
+
+// The last-write time of `path`; false if it does not exist or cannot be
+// read.
+bool LastWriteTicks(const wchar_t* path, ULONGLONG* ticks) noexcept {
+  WIN32_FILE_ATTRIBUTE_DATA data;
+  if (!::GetFileAttributesExW(path, GetFileExInfoStandard, &data))
+    return false;
+  *ticks = Ticks(data.ftLastWriteTime);
+  return true;
+}
+
 bool WithSuffix(const std::filesystem::path& p, const wchar_t* suffix,
                 std::wstring* out) noexcept {
   try {
@@ -33,8 +86,12 @@ bool WithSuffix(const std::filesystem::path& p, const wchar_t* suffix,
 
 // Creates `path`, which must not exist, with `bytes`, flushed to disk.
 // `*created` says whether the file was created (and so is ours to delete).
+// With `min_write_time`, the file's last-write time is then set to the later
+// of now and that time, on this handle (our own new file: no link to
+// follow); a failure there is left to the caller's check.
 bool WriteNewFile(const std::wstring& path, std::string_view bytes,
-                  bool* created) noexcept {
+                  bool* created,
+                  const ULONGLONG* min_write_time = nullptr) noexcept {
   *created = false;
   HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -51,6 +108,12 @@ bool WriteNewFile(const std::wstring& path, std::string_view bytes,
     done += written;
   }
   if (ok) ok = ::FlushFileBuffers(h) != FALSE;
+  if (ok && min_write_time) {
+    const ULONGLONG now = NowTicks();
+    const FILETIME t =
+        ToFileTime(now > *min_write_time ? now : *min_write_time);
+    ::SetFileTime(h, nullptr, nullptr, &t);
+  }
   if (!::CloseHandle(h)) ok = false;
   return ok;
 }
@@ -159,15 +222,18 @@ ReadStatus ReadFileCapped(const std::filesystem::path& path, size_t max_bytes,
   return status;
 }
 
-bool WriteFileAtomic(const std::filesystem::path& path,
-                     std::string_view bytes) noexcept {
-  std::wstring tmp;
-  if (!WithSuffix(path, L".tmp", &tmp)) return false;
+namespace {
+
+// "<path>.tmp" with `bytes`, then moved over `path` in one step (a move keeps
+// the temporary file's last-write time).
+bool ReplaceThroughTmp(const std::filesystem::path& path,
+                       const std::wstring& tmp, std::string_view bytes,
+                       const ULONGLONG* min_write_time) noexcept {
   // A ".tmp" left by an earlier failure (or a link put there) is removed,
   // never written through: the new one is created with CREATE_NEW.
   ::DeleteFileW(tmp.c_str());
   bool created = false;
-  if (!WriteNewFile(tmp, bytes, &created)) {
+  if (!WriteNewFile(tmp, bytes, &created, min_write_time)) {
     if (created) ::DeleteFileW(tmp.c_str());
     return false;
   }
@@ -176,6 +242,33 @@ bool WriteFileAtomic(const std::filesystem::path& path,
     ::DeleteFileW(tmp.c_str());
     return false;
   }
+  return true;
+}
+
+}  // namespace
+
+bool WriteFileAtomic(const std::filesystem::path& path,
+                     std::string_view bytes) noexcept {
+  std::wstring tmp;
+  if (!WithSuffix(path, L".tmp", &tmp)) return false;
+  ULONGLONG old = 0;
+  if (!LastWriteTicks(path.c_str(), &old))  // a new file: nothing to beat
+    return ReplaceThroughTmp(path, tmp, bytes, nullptr);
+  // Later, in whole seconds, than the file replaced (see kTicksPerSecond).
+  const ULONGLONG min = LaterSecond(old);
+  if (!ReplaceThroughTmp(path, tmp, bytes, &min)) return false;
+  ULONGLONG now_set = 0;
+  if (LastWriteTicks(path.c_str(), &now_set) && now_set >= min) return true;
+  // The time did not take (SetFileTime refused, or a file system that keeps
+  // its own times). Wait until the clock reaches it (at most about two
+  // seconds for an old time in the current second) and write once more, so
+  // that the file's own write time is the later second. The new bytes are
+  // already in place: this is not a write failure even if the second write
+  // fails.
+  const ULONGLONG now = NowTicks();
+  if (min > now && min - now <= kMaxWaitTicks)
+    ::Sleep(static_cast<DWORD>((min - now) / 10000 + 1));
+  ReplaceThroughTmp(path, tmp, bytes, nullptr);
   return true;
 }
 

@@ -1063,6 +1063,89 @@ static void test_save_failed_undo_is_restore_failed() {
 }
 
 // L2: the unique temporary file never deletes or writes another file.
+// fix-mtime: librime rebuilds only when a source file's last-write time
+// changes in whole seconds, so a replaced user file must be in a later
+// second than the file it replaces, even when written within one second.
+static ULONGLONG WriteTicks(const fs::path& p) {
+  WIN32_FILE_ATTRIBUTE_DATA d;
+  if (!::GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &d)) return 0;
+  return (static_cast<ULONGLONG>(d.ftLastWriteTime.dwHighDateTime) << 32) |
+         d.ftLastWriteTime.dwLowDateTime;
+}
+
+static ULONGLONG WriteSeconds(const fs::path& p) {
+  return WriteTicks(p) / 10000000ull;
+}
+
+static void test_save_bumps_write_time() {
+  const fs::path dir = FreshDir(L"mtime");
+  const fs::path a = dir / L"a.yaml";
+  Put(a, "old\n");  // last written in the current second
+  const ULONGLONG s0 = WriteSeconds(a);
+  CHECK(s0 != 0);
+  auto ok = [] { return true; };
+  const std::vector<FileChange> c1{{a, "new\n"}};
+  CHECK(SaveAndDeploy(c1, ok) == SaveOutcome::kSaved);
+  const ULONGLONG s1 = WriteSeconds(a);
+  CHECK(s1 > s0);
+  // Set (not waited for): the middle of a second, away from the boundaries
+  // librime's time conversion can blur.
+  CHECK(WriteTicks(a) % 10000000ull == 5000000ull);
+  CHECK(Get(a) == std::optional<std::string>("new\n"));
+  // Again at once: later still.
+  const std::vector<FileChange> c2{{a, "newer\n"}};
+  CHECK(SaveAndDeploy(c2, ok) == SaveOutcome::kSaved);
+  const ULONGLONG s2 = WriteSeconds(a);
+  CHECK(s2 > s1);
+  // Rollback: the restored file is later than the one the failed deploy saw.
+  ULONGLONG seen = 0;
+  int n = 0;
+  auto fail_once = [&n, &seen, &a] {
+    if (++n > 1) return true;
+    seen = WriteSeconds(a);
+    return false;
+  };
+  const std::vector<FileChange> c3{{a, "bad\n"}};
+  CHECK(SaveAndDeploy(c3, fail_once) == SaveOutcome::kDeployFailedRestored);
+  CHECK(n == 2);
+  CHECK(seen > s2);
+  CHECK(WriteSeconds(a) > seen);
+  CHECK(Get(a) == std::optional<std::string>("newer\n"));
+  // The undo after a failed write too.
+  const fs::path b = dir / L"b.txt";
+  const ULONGLONG before_undo = WriteSeconds(a);
+  int writes = 0;
+  ULONGLONG written = 0;
+  const detail::FileWriter second_fails =
+      [&writes, &written, &a](const fs::path& p, std::string_view bytes) {
+        if (++writes == 2) {
+          written = WriteSeconds(a);
+          return false;
+        }
+        return WriteFileAtomic(p, bytes);
+      };
+  const std::vector<FileChange> c4{{a, "x\n"}, {b, "y\n"}};
+  CHECK(detail::SaveAndDeployWith(c4, ok, second_fails) ==
+        SaveOutcome::kWriteFailed);
+  CHECK(written > before_undo);
+  CHECK(WriteSeconds(a) > written);
+  CHECK(Get(a) == std::optional<std::string>("newer\n"));
+  // A new file is written with its own time.
+  const fs::path c = dir / L"c.txt";
+  const std::vector<FileChange> c5{{c, "c\n"}};
+  CHECK(SaveAndDeploy(c5, ok) == SaveOutcome::kSaved);
+  CHECK(WriteSeconds(c) != 0);
+  // WriteFileAtomic three times in a row: strictly later each time.
+  ULONGLONG last = WriteSeconds(a);
+  for (const char* x : {"1", "2", "3"}) {
+    CHECK(WriteFileAtomic(a, x));
+    const ULONGLONG now = WriteSeconds(a);
+    CHECK(now > last);
+    last = now;
+  }
+  CHECK(Get(a) == std::optional<std::string>("3"));
+}
+
 static void test_write_file_atomic_unique() {
   const fs::path dir = FreshDir(L"unique");
   const fs::path out = dir / L"out.txt";
@@ -1718,6 +1801,7 @@ int wmain(int argc, wchar_t** argv) {
   test_save_no_second_deploy_after_failed_restore();
   test_save_failed_undo_is_restore_failed();
   test_write_file_atomic_unique();
+  test_save_bumps_write_time();
   test_save_absent_file_removed_on_failure();
   test_save_skips_unchanged();
   test_save_write_failure_undoes();

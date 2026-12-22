@@ -64,6 +64,12 @@ ReadStatus ReadFileCapped(const std::filesystem::path& path, size_t max_bytes,
 // Writes `bytes` to "<path>.tmp" (a new file) and moves it over `path` in
 // one step. False on failure; then `path` is unchanged and no ".tmp" is
 // left behind (unless it cannot even be deleted). Never throws.
+// If `path` existed, the new file's last-write time is in a later whole
+// second than the old one's (librime rebuilds only when the whole-second
+// time changes): max(now, the middle of the second after old + 0.5 s), or,
+// if setting it does not take, by waiting for the clock (at most about two
+// seconds) and writing once more. The time may thus be up to about two
+// seconds ahead of the clock.
 bool WriteFileAtomic(const std::filesystem::path& path,
                      std::string_view bytes) noexcept;
 
