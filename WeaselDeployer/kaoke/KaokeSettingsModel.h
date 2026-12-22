@@ -140,6 +140,50 @@ std::wstring TrimShortWord(std::wstring_view text);
 std::wstring PhraseCheckText(const PhraseCheck& check, std::wstring_view word,
                              std::wstring_view code);
 
+// ---- fonts (owner request: Lao in Phetsarath OT, English in Times New
+// Roman). The window (KaokeFonts) draws every text as script runs, each in
+// its own font, on one baseline.
+
+// The Lao runs' font: the first of these that is installed.
+constexpr const wchar_t* kLaoFontChain[] = {L"Phetsarath OT", L"Saysettha OT",
+                                            L"Leelawadee UI"};
+// The other runs' font (Latin, digits, punctuation): likewise.
+constexpr const wchar_t* kLatinFontChain[] = {L"Times New Roman",
+                                              L"Segoe UI"};
+
+// One piece of a text, drawn in one font.
+struct ScriptRun {
+  std::wstring text;
+  bool lao = false;  // the Lao font (else the Latin font)
+};
+
+// Splits `text` into runs: Lao characters (U+0E80-U+0EFF, so Lao marks stay
+// with their base) are Lao; spaces and punctuation are Lao only between two
+// Lao characters (so "ຄຳ ເຕັມ" is one run, the " / " of "ຄຳ / Word" is not);
+// combining marks U+0300-U+036F and ZWNJ/ZWJ go with the character before
+// them; everything else (Latin, digits, ...) is not Lao. Adjacent runs
+// differ in `lao`; "" gives no run.
+std::vector<ScriptRun> SplitScriptRuns(std::wstring_view text);
+
+// True when a line may break (or a text be cut) before text[i]: not before
+// a Lao vowel/tone mark or a combining mark, not after a Lao prefix vowel
+// (U+0EC0-U+0EC4), not inside a surrogate pair. Always true for i == 0 and
+// i >= text.size().
+bool CanBreakBefore(std::wstring_view text, size_t i);
+
+// The first name of `chain` that `installed` (font family names) has,
+// compared without ASCII case; the last of `chain` when none is (Windows
+// then picks a substitute); "" for an empty chain.
+std::wstring PickFont(const std::vector<std::wstring>& installed,
+                      const std::vector<std::wstring>& chain);
+
+// A LOGFONT height scaled so that a glyph whose ink is `font_ink` high
+// comes out as high as one whose ink is `reference_ink` (both measured at
+// the same size): height * reference_ink / font_ink, rounded half away from
+// zero, keeping the sign and never 0 for a non-zero height. `height` itself
+// when either ink is not positive.
+int ScaleFontHeight(int height, int reference_ink, int font_ink);
+
 // The Short word box's auto-fill. The Short word is the user's own while
 // the user's text in it is non-empty; auto-fill only writes a box that is
 // not the user's own.

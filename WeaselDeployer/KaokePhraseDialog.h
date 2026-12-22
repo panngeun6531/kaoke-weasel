@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "KaokeFonts.h"
 #include "resource.h"
 #include "kaoke/KaokeSettingsModel.h"
 
@@ -31,21 +32,26 @@ class KaokePhraseDialog : public CDialogImpl<KaokePhraseDialog> {
  protected:
   BEGIN_MSG_MAP(KaokePhraseDialog)
   MESSAGE_HANDLER(WM_INITDIALOG, OnInitDialog)
+  MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
   COMMAND_ID_HANDLER(IDOK, OnOK)
   COMMAND_ID_HANDLER(IDCANCEL, OnCancel)
   COMMAND_HANDLER(IDC_KAOKE_FULL, EN_CHANGE, OnFullWordChange)
   COMMAND_HANDLER(IDC_KAOKE_SHORT, CBN_EDITCHANGE, OnShortWordEditChange)
   COMMAND_HANDLER(IDC_KAOKE_SHORT, CBN_SELCHANGE, OnShortWordSelChange)
   COMMAND_HANDLER(IDC_KAOKE_AUTOFILL, BN_CLICKED, OnAutoFillClicked)
+  NOTIFY_CODE_HANDLER(NM_CUSTOMDRAW, OnCustomDraw)
   END_MSG_MAP()
 
   LRESULT OnInitDialog(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnDestroy(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnOK(WORD, WORD, HWND, BOOL&);
   LRESULT OnCancel(WORD, WORD, HWND, BOOL&);
   LRESULT OnFullWordChange(WORD, WORD, HWND, BOOL&);
   LRESULT OnShortWordEditChange(WORD, WORD, HWND, BOOL&);
   LRESULT OnShortWordSelChange(WORD, WORD, HWND, BOOL&);
   LRESULT OnAutoFillClicked(WORD, WORD, HWND, BOOL&);
+  // Buttons and the check box: Lao and Latin runs in their fonts.
+  LRESULT OnCustomDraw(int, LPNMHDR, BOOL&);
 
  private:
   // Refills the Short word list with the Full word's suggestions and lets
@@ -72,4 +78,5 @@ class KaokePhraseDialog : public CDialogImpl<KaokePhraseDialog> {
   CEdit full_word_;
   CComboBox short_word_;
   CButton auto_fill_box_;
+  KaokeFonts fonts_;  // Lao in Phetsarath OT, the rest in Times New Roman
 };

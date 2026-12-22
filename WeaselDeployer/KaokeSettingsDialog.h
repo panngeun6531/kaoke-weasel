@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "KaokeFonts.h"
 #include "resource.h"
 #include "kaoke/KaokeSettingsModel.h"
 
@@ -53,6 +54,7 @@ class KaokeSettingsDialog : public CDialogImpl<KaokeSettingsDialog> {
   COMMAND_HANDLER(IDC_KAOKE_OPEN_FOLDER, BN_CLICKED, OnOpenFolder)
   NOTIFY_HANDLER(IDC_KAOKE_PHRASES, LVN_ITEMCHANGED, OnListItemChanged)
   NOTIFY_HANDLER(IDC_KAOKE_PHRASES, NM_DBLCLK, OnListDoubleClick)
+  NOTIFY_CODE_HANDLER(NM_CUSTOMDRAW, OnCustomDraw)
   END_MSG_MAP()
 
   LRESULT OnInitDialog(UINT, WPARAM, LPARAM, BOOL&);
@@ -72,6 +74,8 @@ class KaokeSettingsDialog : public CDialogImpl<KaokeSettingsDialog> {
   LRESULT OnOpenFolder(WORD, WORD, HWND, BOOL&);
   LRESULT OnListItemChanged(int, LPNMHDR, BOOL&);
   LRESULT OnListDoubleClick(int, LPNMHDR, BOOL&);
+  // Buttons and list rows: Lao and Latin runs in their fonts (KaokeFonts).
+  LRESULT OnCustomDraw(int, LPNMHDR, BOOL&);
 
  private:
   // Enables the controls (`on`), except what R2 keeps disabled: the select
@@ -131,4 +135,5 @@ class KaokeSettingsDialog : public CDialogImpl<KaokeSettingsDialog> {
   bool shutdown_blocked_ = false;  // ShutdownBlockReasonCreate succeeded
 
   CListViewCtrl list_;
+  KaokeFonts fonts_;  // Lao in Phetsarath OT, the rest in Times New Roman
 };

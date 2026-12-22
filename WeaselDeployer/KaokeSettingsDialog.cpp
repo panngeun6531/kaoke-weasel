@@ -39,6 +39,8 @@ LRESULT KaokeSettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
     SetIcon(icon, TRUE);
     SetIcon(icon, FALSE);
   }
+  // Owner request: Lao text in Phetsarath OT, English in Times New Roman.
+  fonts_.Attach(m_hWnd);
 
   list_.Attach(GetDlgItem(IDC_KAOKE_PHRASES));
   list_.SetExtendedListViewStyle(LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
@@ -107,6 +109,7 @@ LRESULT KaokeSettingsDialog::OnDestroy(UINT, WPARAM, LPARAM, BOOL& handled) {
     save_timer_ = false;
   }
   EndShutdownBlock();
+  fonts_.Detach();
   handled = FALSE;
   return 0;
 }
@@ -343,6 +346,13 @@ LRESULT KaokeSettingsDialog::OnListItemChanged(int, LPNMHDR, BOOL&) {
 LRESULT KaokeSettingsDialog::OnListDoubleClick(int, LPNMHDR, BOOL&) {
   BOOL handled = TRUE;
   return OnEdit(0, 0, NULL, handled);
+}
+
+LRESULT KaokeSettingsDialog::OnCustomDraw(int, LPNMHDR hdr, BOOL& handled) {
+  LRESULT result = CDRF_DODEFAULT;
+  if (!fonts_.OnCustomDraw(hdr, &result))
+    handled = FALSE;
+  return result;
 }
 
 void KaokeSettingsDialog::EditPhrase(

@@ -1750,6 +1750,126 @@ static void test_window_auto_fill() {
   CHECK(edit.SuggestionsChanged({L"kp"}) == std::nullopt);
 }
 
+// ---- fonts (owner request) ----
+
+static bool RunsAre(const std::vector<ScriptRun>& runs,
+                    const std::vector<std::pair<std::wstring, bool>>& want) {
+  if (runs.size() != want.size())
+    return false;
+  for (size_t i = 0; i < runs.size(); ++i) {
+    if (runs[i].text != want[i].first || runs[i].lao != want[i].second)
+      return false;
+  }
+  return true;
+}
+
+static void test_window_script_runs() {
+  using R = std::vector<std::pair<std::wstring, bool>>;
+  // Mixed labels: the Lao words, then " / English".
+  CHECK(RunsAre(SplitScriptRuns(L"ປຸ່ມເລືອກຄຳ / Select key"),
+                R{{L"ປຸ່ມເລືອກຄຳ", true}, {L" / Select key", false}}));
+  CHECK(RunsAre(SplitScriptRuns(L"ຮູບແບບ / Style\u2026"),
+                R{{L"ຮູບແບບ", true}, {L" / Style\u2026", false}}));
+  CHECK(RunsAre(SplitScriptRuns(L"ຖິ້ມການປ່ຽນແປງບໍ? / Discard changes?"),
+                R{{L"ຖິ້ມການປ່ຽນແປງບໍ", true},
+                  {L"? / Discard changes?", false}}));
+  // Pure Lao, pure Latin (digits, "/", "–" are not Lao).
+  CHECK(RunsAre(SplitScriptRuns(L"ຕົກລົງ"), R{{L"ຕົກລົງ", true}}));
+  CHECK(RunsAre(SplitScriptRuns(L"Select key"), R{{L"Select key", false}}));
+  CHECK(RunsAre(SplitScriptRuns(L"Kaoke Typing 2.0 \u2013 x/y"),
+                R{{L"Kaoke Typing 2.0 \u2013 x/y", false}}));
+  // Lao vowels and tone marks stay with their base (ກ + ່ + າ).
+  CHECK(RunsAre(SplitScriptRuns(L"ab\u0E81\u0EC8\u0EB2cd"),
+                R{{L"ab", false}, {L"\u0E81\u0EC8\u0EB2", true},
+                  {L"cd", false}}));
+  CHECK(RunsAre(SplitScriptRuns(L"\u0EC8"), R{{L"\u0EC8", true}}));
+  // A combining mark goes with the character before it.
+  CHECK(RunsAre(SplitScriptRuns(L"\u0E81\u0301x"),
+                R{{L"\u0E81\u0301", true}, {L"x", false}}));
+  CHECK(RunsAre(SplitScriptRuns(L"e\u0301\u0E81"),
+                R{{L"e\u0301", false}, {L"\u0E81", true}}));
+  // Spaces and punctuation between Lao words stay in the Lao run...
+  CHECK(RunsAre(SplitScriptRuns(L"ຕາຕະລາງ ພະຍັນຊະນະ ແລະ ຕົວສະກົດ"),
+                R{{L"ຕາຕະລາງ ພະຍັນຊະນະ ແລະ ຕົວສະກົດ", true}}));
+  CHECK(RunsAre(SplitScriptRuns(L"ບັນທຶກບໍ່ສຳເລັດ, ໄດ້ຄືນ"),
+                R{{L"ບັນທຶກບໍ່ສຳເລັດ, ໄດ້ຄືນ", true}}));
+  // ...but not at either end, nor next to Latin or digits.
+  CHECK(RunsAre(SplitScriptRuns(L" \u0E81 "),
+                R{{L" ", false}, {L"\u0E81", true}, {L" ", false}}));
+  CHECK(RunsAre(SplitScriptRuns(L"\u0E81 1 \u0E81"),
+                R{{L"\u0E81", true}, {L" 1 ", false}, {L"\u0E81", true}}));
+  CHECK(RunsAre(SplitScriptRuns(L"Full ຄຳ"),
+                R{{L"Full ", false}, {L"ຄຳ", true}}));
+  // Lao digits are Lao.
+  CHECK(RunsAre(SplitScriptRuns(L"\u0ED1\u0ED2"), R{{L"\u0ED1\u0ED2", true}}));
+  // The empty string has no run.
+  CHECK(SplitScriptRuns(L"").empty());
+  // The runs together are the text, and neighbours differ.
+  const std::wstring status = kLoadFailedStatus;
+  std::wstring joined;
+  const std::vector<ScriptRun> runs = SplitScriptRuns(kDiscardChanges);
+  for (size_t i = 0; i < runs.size(); ++i) {
+    joined += runs[i].text;
+    CHECK(!runs[i].text.empty());
+    if (i > 0)
+      CHECK(runs[i].lao != runs[i - 1].lao);
+  }
+  CHECK(joined == kDiscardChanges);
+  CHECK(RunsAre(SplitScriptRuns(status), R{{status, false}}));
+}
+
+static void test_window_break_before() {
+  CHECK(CanBreakBefore(L"", 0));
+  CHECK(CanBreakBefore(L"ab", 0));
+  CHECK(CanBreakBefore(L"ab", 1));
+  CHECK(CanBreakBefore(L"ab", 2));
+  CHECK(CanBreakBefore(L"\u0E81\u0E82", 1));
+  CHECK(!CanBreakBefore(L"\u0E81\u0EC8\u0EB2", 1));  // tone mark
+  CHECK(!CanBreakBefore(L"\u0E81\u0EC8\u0EB2", 2));  // vowel sign aa
+  CHECK(!CanBreakBefore(L"\u0E84\u0EB3", 1));        // sign am
+  CHECK(!CanBreakBefore(L"\u0EC0\u0E81", 1));        // after prefix vowel e
+  CHECK(!CanBreakBefore(L"e\u0301", 1));
+  CHECK(!CanBreakBefore(L"\xD83D\xDE00", 1));  // a surrogate pair
+}
+
+static void test_window_pick_font() {
+  const std::vector<std::wstring> lao(std::begin(kLaoFontChain),
+                                      std::end(kLaoFontChain));
+  const std::vector<std::wstring> latin(std::begin(kLatinFontChain),
+                                        std::end(kLatinFontChain));
+  CHECK(lao == Words({L"Phetsarath OT", L"Saysettha OT", L"Leelawadee UI"}));
+  CHECK(latin == Words({L"Times New Roman", L"Segoe UI"}));
+  CHECK(PickFont({L"Arial", L"Leelawadee UI", L"Phetsarath OT"}, lao) ==
+        L"Phetsarath OT");
+  CHECK(PickFont({L"PHETSARATH OT"}, lao) == L"Phetsarath OT");
+  // Not installed: the next of the chain.
+  CHECK(PickFont({L"Leelawadee UI", L"Saysettha OT"}, lao) ==
+        L"Saysettha OT");
+  CHECK(PickFont({L"Arial", L"leelawadee ui"}, lao) == L"Leelawadee UI");
+  CHECK(PickFont({L"Phetsarath"}, lao) == L"Leelawadee UI");  // another family
+  CHECK(PickFont({}, lao) == L"Leelawadee UI");
+  CHECK(PickFont({L"Segoe UI", L"Times New Roman"}, latin) ==
+        L"Times New Roman");
+  CHECK(PickFont({L"Segoe UI"}, latin) == L"Segoe UI");
+  CHECK(PickFont({L"Arial"}, {}).empty());
+}
+
+static void test_window_scale_font_height() {
+  // Phetsarath OT's ກ is 1140 units high, Leelawadee UI's 1053 (2048 per
+  // em): 9 pt at 96, 120, 144 and 192 DPI.
+  CHECK(ScaleFontHeight(-12, 1053, 1140) == -11);
+  CHECK(ScaleFontHeight(-15, 1053, 1140) == -14);
+  CHECK(ScaleFontHeight(-18, 1053, 1140) == -17);
+  CHECK(ScaleFontHeight(-24, 1053, 1140) == -22);
+  CHECK(ScaleFontHeight(-12, 1053, 1053) == -12);
+  CHECK(ScaleFontHeight(12, 1053, 1140) == 11);
+  CHECK(ScaleFontHeight(-12, 0, 1140) == -12);
+  CHECK(ScaleFontHeight(-12, 1053, 0) == -12);
+  CHECK(ScaleFontHeight(-12, -5, 10) == -12);
+  CHECK(ScaleFontHeight(-1, 1, 100) == -1);  // never 0
+  CHECK(ScaleFontHeight(0, 5, 3) == 0);
+}
+
 int wmain(int argc, wchar_t** argv) {
   if (argc < 2) {
     std::printf("usage: TestKaokeSettings <repo-root>\n");
@@ -1819,6 +1939,10 @@ int wmain(int argc, wchar_t** argv) {
   test_window_phrase_checks();
   test_window_trim_short_word();
   test_window_auto_fill();
+  test_window_script_runs();
+  test_window_break_before();
+  test_window_pick_font();
+  test_window_scale_font_height();
   {
     std::error_code ec;
     fs::remove_all(fs::temp_directory_path(ec) /

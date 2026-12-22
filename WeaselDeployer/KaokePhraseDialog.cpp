@@ -42,6 +42,9 @@ KaokePhraseDialog::KaokePhraseDialog(
       auto_fill_(true, code_) {}
 
 LRESULT KaokePhraseDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
+  // Owner request: Lao text in Phetsarath OT, English in Times New Roman
+  // (the Full word box takes the Lao font, the Short word box the Latin).
+  fonts_.Attach(m_hWnd);
   full_word_.Attach(GetDlgItem(IDC_KAOKE_FULL));
   short_word_.Attach(GetDlgItem(IDC_KAOKE_SHORT));
   auto_fill_box_.Attach(GetDlgItem(IDC_KAOKE_AUTOFILL));
@@ -67,6 +70,19 @@ LRESULT KaokePhraseDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
   CenterWindow(GetParent());
   full_word_.SetFocus();
   return FALSE;  // the focus is set
+}
+
+LRESULT KaokePhraseDialog::OnDestroy(UINT, WPARAM, LPARAM, BOOL& handled) {
+  fonts_.Detach();
+  handled = FALSE;
+  return 0;
+}
+
+LRESULT KaokePhraseDialog::OnCustomDraw(int, LPNMHDR hdr, BOOL& handled) {
+  LRESULT result = CDRF_DODEFAULT;
+  if (!fonts_.OnCustomDraw(hdr, &result))
+    handled = FALSE;
+  return result;
 }
 
 LRESULT KaokePhraseDialog::OnOK(WORD, WORD, HWND, BOOL&) {

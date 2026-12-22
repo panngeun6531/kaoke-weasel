@@ -248,6 +248,124 @@ std::wstring TrimShortWord(std::wstring_view text) {
   return std::wstring(text.substr(first, last - first + 1));
 }
 
+// ---- fonts ----
+
+namespace {
+
+enum class CharKind { kLao, kNeutral, kMark, kOther };
+
+CharKind KindOf(wchar_t c) {
+  if (c >= 0x0E80 && c <= 0x0EFF)
+    return CharKind::kLao;
+  if ((c >= 0x0300 && c <= 0x036F) || c == 0x200C || c == 0x200D)
+    return CharKind::kMark;
+  if (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n' || c == 0x00A0 ||
+      c == 0x200B)
+    return CharKind::kNeutral;
+  // ASCII punctuation.
+  if ((c >= 0x21 && c <= 0x2F) || (c >= 0x3A && c <= 0x40) ||
+      (c >= 0x5B && c <= 0x60) || (c >= 0x7B && c <= 0x7E))
+    return CharKind::kNeutral;
+  // Dashes, quotation marks, bullets, the ellipsis; guillemets.
+  if ((c >= 0x2010 && c <= 0x2027) || c == 0x00AB || c == 0x00BB)
+    return CharKind::kNeutral;
+  return CharKind::kOther;
+}
+
+wchar_t AsciiLower(wchar_t c) {
+  return c >= L'A' && c <= L'Z' ? static_cast<wchar_t>(c - L'A' + L'a') : c;
+}
+
+bool SameFontName(std::wstring_view a, std::wstring_view b) {
+  if (a.size() != b.size())
+    return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (AsciiLower(a[i]) != AsciiLower(b[i]))
+      return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+std::vector<ScriptRun> SplitScriptRuns(std::wstring_view text) {
+  const size_t n = text.size();
+  // A mark takes the kind of the character before it.
+  std::vector<CharKind> kind(n, CharKind::kOther);
+  for (size_t i = 0; i < n; ++i) {
+    kind[i] = KindOf(text[i]);
+    if (kind[i] == CharKind::kMark)
+      kind[i] = i > 0 ? kind[i - 1] : CharKind::kOther;
+  }
+  // Spaces and punctuation are Lao only between two Lao characters.
+  std::vector<bool> lao(n, false);
+  size_t i = 0;
+  while (i < n) {
+    if (kind[i] != CharKind::kNeutral) {
+      lao[i] = kind[i] == CharKind::kLao;
+      ++i;
+      continue;
+    }
+    size_t end = i;
+    while (end < n && kind[end] == CharKind::kNeutral)
+      ++end;
+    const bool between = i > 0 && kind[i - 1] == CharKind::kLao && end < n &&
+                         kind[end] == CharKind::kLao;
+    for (size_t j = i; j < end; ++j)
+      lao[j] = between;
+    i = end;
+  }
+  std::vector<ScriptRun> runs;
+  for (size_t k = 0; k < n; ++k) {
+    if (runs.empty() || runs.back().lao != lao[k])
+      runs.push_back(ScriptRun{std::wstring(), lao[k]});
+    runs.back().text.push_back(text[k]);
+  }
+  return runs;
+}
+
+bool CanBreakBefore(std::wstring_view text, size_t i) {
+  if (i == 0 || i >= text.size())
+    return true;
+  const wchar_t c = text[i];
+  const wchar_t before = text[i - 1];
+  // Lao dependent vowels, signs and tone marks follow their consonant.
+  if ((c >= 0x0EB0 && c <= 0x0EBC) || (c >= 0x0EC8 && c <= 0x0ECE))
+    return false;
+  if ((c >= 0x0300 && c <= 0x036F) || c == 0x200C || c == 0x200D)
+    return false;
+  // A Lao prefix vowel (ເ ແ ໂ ໃ ໄ) goes before its consonant.
+  if (before >= 0x0EC0 && before <= 0x0EC4)
+    return false;
+  if (c >= 0xDC00 && c <= 0xDFFF && before >= 0xD800 && before <= 0xDBFF)
+    return false;
+  return true;
+}
+
+std::wstring PickFont(const std::vector<std::wstring>& installed,
+                      const std::vector<std::wstring>& chain) {
+  for (const std::wstring& name : chain) {
+    for (const std::wstring& have : installed) {
+      if (SameFontName(name, have))
+        return name;
+    }
+  }
+  return chain.empty() ? std::wstring() : chain.back();
+}
+
+int ScaleFontHeight(int height, int reference_ink, int font_ink) {
+  if (reference_ink <= 0 || font_ink <= 0 || height == 0)
+    return height;
+  const long long magnitude =
+      (static_cast<long long>(height < 0 ? -static_cast<long long>(height)
+                                         : height) *
+           reference_ink +
+       font_ink / 2) /
+      font_ink;
+  const long long scaled = magnitude == 0 ? 1 : magnitude;
+  return static_cast<int>(height < 0 ? -scaled : scaled);
+}
+
 std::wstring PhraseCheckText(const PhraseCheck& check, std::wstring_view word,
                              std::wstring_view code) {
   std::wstring out;
