@@ -22,6 +22,10 @@ class KaokeSettingsDialog : public CDialogImpl<KaokeSettingsDialog> {
   // kaoke::settings::SettingsSave; the window reads the result the thread
   // stored, not the message.
   static constexpr UINT kSaveDone = WM_APP + 1;
+  // While a save runs: a fallback that finishes the save if kSaveDone is
+  // lost (every 500 ms it checks the thread's done flag).
+  static constexpr UINT_PTR kSaveTimer = 1;
+  static constexpr UINT kSaveTimerMs = 500;
 
   explicit KaokeSettingsDialog(Configurator* configurator);
   ~KaokeSettingsDialog();
@@ -37,6 +41,8 @@ class KaokeSettingsDialog : public CDialogImpl<KaokeSettingsDialog> {
   MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
   MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
   MESSAGE_HANDLER(kSaveDone, OnSaveDone)
+  MESSAGE_HANDLER(WM_TIMER, OnTimer)
+  MESSAGE_HANDLER(WM_QUERYENDSESSION, OnQueryEndSession)
   COMMAND_ID_HANDLER(IDOK, OnSave)
   COMMAND_ID_HANDLER(IDCANCEL, OnCancel)
   COMMAND_HANDLER(IDC_KAOKE_ADD, BN_CLICKED, OnAdd)
@@ -54,6 +60,8 @@ class KaokeSettingsDialog : public CDialogImpl<KaokeSettingsDialog> {
   LRESULT OnDestroy(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnSetCursor(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnSaveDone(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnTimer(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnQueryEndSession(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnSave(WORD, WORD, HWND, BOOL&);
   LRESULT OnCancel(WORD, WORD, HWND, BOOL&);
   LRESULT OnAdd(WORD, WORD, HWND, BOOL&);
@@ -71,6 +79,14 @@ class KaokeSettingsDialog : public CDialogImpl<KaokeSettingsDialog> {
   // buttons when the phrase file is refused; Edit/Delete need a selection.
   // `on` false disables every control and the Close item (a save runs).
   void EnableControls(bool on);
+  // Ends a save once the thread is done (kSaveDone or the fallback timer):
+  // joins it, then closes the window or shows the failure. Does nothing
+  // unless a save runs and its thread has finished.
+  void FinishSave();
+  // R6: cancels an IME composition open in this window or in `focus`.
+  void CancelComposition(HWND focus);
+  // Releases the shutdown block taken while a save ran (L3).
+  void EndShutdownBlock();
   void PopulateList();
   void SelectEntry(const std::wstring& word, const std::wstring& code);
   std::optional<kaoke::settings::PhraseEntry> SelectedEntry() const;
@@ -80,7 +96,7 @@ class KaokeSettingsDialog : public CDialogImpl<KaokeSettingsDialog> {
   void LoadDictionaries();
   // Opens the phrase dialog for a new entry (no `entry`) or for `entry`.
   void EditPhrase(const std::optional<kaoke::settings::PhraseEntry>& entry);
-  void OpenWithShell(const std::filesystem::path& path);
+  void OpenWithShell(const std::filesystem::path& path, const wchar_t* verb);
   void ShowMessage(const std::wstring& text);
 
   // The save thread: SaveSettings, then posts kSaveDone. Touches no window
@@ -108,6 +124,8 @@ class KaokeSettingsDialog : public CDialogImpl<KaokeSettingsDialog> {
   std::atomic<bool> deployed_{false};  // a deploy succeeded in this save
   std::atomic<int> save_result_{0};
   std::atomic<bool> save_done_{false};
+  bool save_timer_ = false;       // kSaveTimer is set
+  bool shutdown_blocked_ = false;  // ShutdownBlockReasonCreate succeeded
 
   CListViewCtrl list_;
 };

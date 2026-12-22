@@ -2,9 +2,11 @@
 #include "KaokeSettingsDialog.h"
 
 #include <WeaselUtility.h>
+#include <imm.h>
 #include <shellapi.h>
 
 #include <functional>
+#include <system_error>
 #include <utility>
 
 #include "Configurator.h"
@@ -47,6 +49,7 @@ LRESULT KaokeSettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
   list_.InsertColumn(0, ks::kColumnShortWord, LVCFMT_LEFT, width / 3);
   list_.InsertColumn(1, ks::kColumnFullWord, LVCFMT_LEFT, width - width / 3);
 
+  bool load_failed = false;
   try {
     user_dir_ = WeaselUserDataPath();
     shared_dir_ = WeaselSharedDataPath();
@@ -54,6 +57,7 @@ LRESULT KaokeSettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
     phrases_ = state_.phrases;
   } catch (...) {
     // Out of memory: treat both files as refused (R2: write nothing).
+    load_failed = true;
     state_.custom.refused = true;
     state_.phrase.refused = true;
     state_.phrases.reset();
@@ -73,8 +77,12 @@ LRESULT KaokeSettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
 
   try {
     PopulateList();
-    ShowStatus(ks::RefusalStatus(state_));
+    ShowStatus(load_failed ? std::wstring(ks::kLoadFailedStatus)
+                           : ks::RefusalStatus(state_));
   } catch (...) {
+    // Still say why everything is disabled, and offer the folder.
+    SetDlgItemText(IDC_KAOKE_STATUS, ks::kLoadFailedStatus);
+    GetDlgItem(IDC_KAOKE_OPEN_FOLDER).ShowWindow(SW_SHOW);
   }
   EnableControls(true);
   CenterWindow();
@@ -91,8 +99,38 @@ LRESULT KaokeSettingsDialog::OnClose(UINT, WPARAM, LPARAM, BOOL&) {
 LRESULT KaokeSettingsDialog::OnDestroy(UINT, WPARAM, LPARAM, BOOL& handled) {
   if (worker_.joinable())
     worker_.join();
+  if (save_timer_) {
+    KillTimer(kSaveTimer);
+    save_timer_ = false;
+  }
+  EndShutdownBlock();
   handled = FALSE;
   return 0;
+}
+
+// L3: Windows must not end the session in the middle of a save (between
+// the write and the rollback). While a save runs, refuse and say why.
+LRESULT KaokeSettingsDialog::OnQueryEndSession(UINT,
+                                               WPARAM,
+                                               LPARAM,
+                                               BOOL& handled) {
+  if (!saving_) {
+    handled = FALSE;
+    return TRUE;
+  }
+  if (!shutdown_blocked_) {
+    shutdown_blocked_ = ::ShutdownBlockReasonCreate(
+                            m_hWnd, L"Saving Kaoke Typing settings\u2026") !=
+                        FALSE;
+  }
+  return FALSE;
+}
+
+void KaokeSettingsDialog::EndShutdownBlock() {
+  if (shutdown_blocked_) {
+    ::ShutdownBlockReasonDestroy(m_hWnd);
+    shutdown_blocked_ = false;
+  }
 }
 
 LRESULT KaokeSettingsDialog::OnSetCursor(UINT, WPARAM, LPARAM, BOOL& handled) {
@@ -115,8 +153,10 @@ LRESULT KaokeSettingsDialog::OnCancel(WORD, WORD, HWND, BOOL&) {
 LRESULT KaokeSettingsDialog::OnSave(WORD, WORD, HWND, BOOL&) {
   if (saving_)
     return 0;
-  // R6: take the focus out of any text box, which ends an IME composition
-  // in this window before the deploy restarts the engine.
+  // R6: the deploy restarts the engine, so no IME composition may stay open
+  // in this window. Cancel it (in the window and in the focused control),
+  // then move the focus to the list view.
+  CancelComposition(::GetFocus());
   if (list_.IsWindowEnabled())
     list_.SetFocus();
   else
@@ -137,8 +177,26 @@ LRESULT KaokeSettingsDialog::OnSave(WORD, WORD, HWND, BOOL&) {
     saving_ = false;
     EnableControls(true);
     ShowMessage(ks::SaveFailureMessage(ks::SettingsSave::kNotSaved, user_dir_));
+    return 0;
   }
+  // L4: should kSaveDone be lost, the timer still ends the save.
+  save_timer_ = SetTimer(kSaveTimer, kSaveTimerMs) != 0;
   return 0;
+}
+
+void KaokeSettingsDialog::CancelComposition(HWND focus) {
+  HWND targets[2] = {m_hWnd, NULL};
+  if (focus != NULL && focus != m_hWnd && IsChild(focus))
+    targets[1] = focus;
+  for (HWND hwnd : targets) {
+    if (hwnd == NULL)
+      continue;
+    HIMC context = ::ImmGetContext(hwnd);
+    if (context) {
+      ::ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+      ::ImmReleaseContext(hwnd, context);
+    }
+  }
 }
 
 void KaokeSettingsDialog::SaveThread(HWND hwnd,
@@ -173,13 +231,33 @@ void KaokeSettingsDialog::SaveThread(HWND hwnd,
 }
 
 LRESULT KaokeSettingsDialog::OnSaveDone(UINT, WPARAM, LPARAM, BOOL&) {
-  // Only the save thread's own result counts: a stray WM_APP + 1 (another
-  // program can post one) before the thread is done is ignored.
-  if (!saving_ || !save_done_.load())
+  FinishSave();
+  return 0;
+}
+
+LRESULT KaokeSettingsDialog::OnTimer(UINT, WPARAM id, LPARAM, BOOL& handled) {
+  if (id != kSaveTimer) {
+    handled = FALSE;
     return 0;
+  }
+  FinishSave();
+  return 0;
+}
+
+void KaokeSettingsDialog::FinishSave() {
+  // Only the save thread's own result counts: a stray WM_APP + 1 (another
+  // program can post one) before the thread is done is ignored. Once a
+  // save is finished, later calls do nothing (saving_ is false).
+  if (!saving_ || !save_done_.load())
+    return;
   if (worker_.joinable())
     worker_.join();
   saving_ = false;
+  if (save_timer_) {
+    KillTimer(kSaveTimer);
+    save_timer_ = false;
+  }
+  EndShutdownBlock();
   if (deployed_.load())
     style_pending_ = false;  // the deploy also applied the style
   const int value = save_result_.load();
@@ -190,7 +268,7 @@ LRESULT KaokeSettingsDialog::OnSaveDone(UINT, WPARAM, LPARAM, BOOL&) {
           : ks::SettingsSave::kNotSaved;
   if (result == ks::SettingsSave::kSaved) {
     EndDialog(IDOK);
-    return 0;
+    return;
   }
   EnableControls(true);
   try {
@@ -205,7 +283,6 @@ LRESULT KaokeSettingsDialog::OnSaveDone(UINT, WPARAM, LPARAM, BOOL&) {
   } catch (...) {
   }
   GetDlgItem(IDOK).SetFocus();
-  return 0;
 }
 
 // ---- shortcuts ----
@@ -349,7 +426,7 @@ LRESULT KaokeSettingsDialog::OnTable(WORD, WORD, HWND, BOOL&) {
     return 0;
   try {
     // R10: the absolute path of the page in the install folder.
-    OpenWithShell(shared_dir_.parent_path() / L"KaokeTable.html");
+    OpenWithShell(shared_dir_.parent_path() / L"KaokeTable.html", L"open");
   } catch (...) {
   }
   return 0;
@@ -364,16 +441,27 @@ LRESULT KaokeSettingsDialog::OnStyle(WORD, WORD, HWND, BOOL&) {
 }
 
 LRESULT KaokeSettingsDialog::OnOpenFolder(WORD, WORD, HWND, BOOL&) {
-  if (!saving_)
-    OpenWithShell(user_dir_);
+  if (saving_)
+    return 0;
+  // I2: only an existing folder, opened in Explorer ("explore"), so the
+  // shell never runs a file that took the folder's place.
+  try {
+    std::error_code error;
+    if (std::filesystem::is_directory(user_dir_, error))
+      OpenWithShell(user_dir_, L"explore");
+    else
+      ShowMessage(L"The folder does not exist:\r\n" + user_dir_.wstring());
+  } catch (...) {
+  }
   return 0;
 }
 
-void KaokeSettingsDialog::OpenWithShell(const std::filesystem::path& path) {
+void KaokeSettingsDialog::OpenWithShell(const std::filesystem::path& path,
+                                        const wchar_t* verb) {
   // R10: only absolute paths; never the current folder or PATH.
   if (!path.is_absolute())
     return;
-  const HINSTANCE result = ::ShellExecuteW(NULL, L"open", path.c_str(), NULL,
+  const HINSTANCE result = ::ShellExecuteW(NULL, verb, path.c_str(), NULL,
                                            NULL, SW_SHOWNORMAL);
   if (reinterpret_cast<INT_PTR>(result) <= 32) {
     try {

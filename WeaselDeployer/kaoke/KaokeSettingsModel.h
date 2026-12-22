@@ -27,6 +27,12 @@ constexpr wchar_t kSettingsTitle[] = L"Kaoke Typing – ຕັ້ງຄ່າ";
 // owner-less errors: not kSettingsTitle (R7 looks for that one).
 constexpr wchar_t kMessageTitle[] = L"Kaoke Typing";
 
+// The status line when the window could not even read its files (out of
+// memory): everything is disabled and nothing will be written.
+constexpr wchar_t kLoadFailedStatus[] =
+    L"The settings files could not be read (out of memory). Nothing will be "
+    L"changed; close this window and open Settings again.";
+
 // The list view's column headings.
 constexpr wchar_t kColumnShortWord[] = L"ຄຳຫຍໍ້ / Short word";
 constexpr wchar_t kColumnFullWord[] = L"ຄຳເຕັມ / Full word";

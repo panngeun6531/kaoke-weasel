@@ -1476,7 +1476,16 @@ static void test_window_phrase_checks() {
   c = CheckPhrase(word, L"khj", *f, std::nullopt, dicts);
   CHECK(c.ok && c.duplicate && !c.normal_spelling);
   const std::wstring dup = PhraseCheckText(c, word, L"khj");
-  CHECK(Has(dup, L"/ already used"));
+  // The pinned texts, exactly (Task 6 brief).
+  const std::wstring kDup =
+      L"\u0e84\u0eb3\u0eab\u0e8d\u0ecd\u0ec9\u0e99\u0eb5\u0ec9\u0ea1"
+      L"\u0eb5\u0ec1\u0ea5\u0ec9\u0ea7 / already used";
+  const std::wstring kR4 =
+      L"\u0e84\u0eb3\u0eab\u0e8d\u0ecd\u0ec9\u0e99\u0eb5\u0ec9\u0e81"
+      L"\u0ebb\u0e87\u0e81\u0eb1\u0e9a\u0e81\u0eb2\u0e99\u0eaa\u0eb0"
+      L"\u0e81\u0ebb\u0e94\u0e9b\u0ebb\u0e81\u0e81\u0eb0\u0e95\u0eb4 / "
+      L"also a normal spelling \u2014 your shortcut will appear in its list";
+  CHECK(dup == kDup);
   // ... but not when that entry is the one being edited.
   c = CheckPhrase(word, L"khj", *f, f->Entries().at(0).line, dicts);
   CHECK(c.ok && !c.duplicate);
@@ -1484,8 +1493,11 @@ static void test_window_phrase_checks() {
   c = CheckPhrase(word, L"sabaidi", *f, std::nullopt, dicts);
   CHECK(c.ok && c.normal_spelling && !c.duplicate);
   const std::wstring r4 = PhraseCheckText(c, word, L"sabaidi");
-  CHECK(Has(r4, L"also a normal spelling \u2014 your shortcut will appear in "
-                L"its list"));
+  CHECK(r4 == kR4);
+  // Both warnings at once: one line each.
+  PhraseCheck both = c;
+  both.duplicate = true;
+  CHECK(PhraseCheckText(both, word, L"sabaidi") == kDup + L"\r\n" + kR4);
   CHECK(!Has(r4, word) && !Has(r4, L"sabaidi"));  // no user text in it
   // A dictionary that did not load gives no R4 warning.
   c = CheckPhrase(word, L"sabaidi", *f, std::nullopt, {nullptr, nullptr});

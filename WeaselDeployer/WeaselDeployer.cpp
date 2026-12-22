@@ -98,6 +98,31 @@ int APIENTRY _tWinMain(HINSTANCE hInstance,
   return ret;
 }
 
+// Kaoke (R7, I1): true if `window` is a dialog (class #32770) of a
+// KaokeDeployer.exe process, so a window of another program with the same
+// title is never brought to the front.
+static bool IsKaokeSettingsWindow(HWND window) {
+  wchar_t name[16] = {0};
+  if (::GetClassNameW(window, name, 16) == 0 || wcscmp(name, L"#32770") != 0)
+    return false;
+  DWORD pid = 0;
+  ::GetWindowThreadProcessId(window, &pid);
+  if (pid == 0)
+    return false;
+  HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (process == NULL)
+    return false;
+  wchar_t image[MAX_PATH + 1] = {0};
+  DWORD size = MAX_PATH;
+  const BOOL ok = ::QueryFullProcessImageNameW(process, 0, image, &size);
+  ::CloseHandle(process);
+  if (!ok || size == 0)
+    return false;
+  const wchar_t* file = wcsrchr(image, L'\\');
+  file = file != NULL ? file + 1 : image;
+  return _wcsicmp(file, L"KaokeDeployer.exe") == 0;
+}
+
 // Kaoke (R7): for Settings (no arguments) while another KaokeDeployer.exe
 // holds the exclusive mutex: if that one shows the settings window, restore
 // it and bring it (or the dialog it has open) to the front. False if the
@@ -109,13 +134,17 @@ static bool ShowOpenSettingsWindow(LPCTSTR lpCmdLine) {
     ++lpCmdLine;
   if (*lpCmdLine != L'\0')
     return false;
-  HWND window = ::FindWindowW(NULL, kaoke::settings::kSettingsTitle);
-  if (window == NULL)
-    return false;
-  ::ShowWindow(window, SW_RESTORE);
-  HWND front = ::GetLastActivePopup(window);
-  ::SetForegroundWindow(front != NULL ? front : window);
-  return true;
+  HWND window = NULL;
+  while ((window = ::FindWindowExW(NULL, window, NULL,
+                                   kaoke::settings::kSettingsTitle)) != NULL) {
+    if (!IsKaokeSettingsWindow(window))
+      continue;
+    ::ShowWindowAsync(window, SW_RESTORE);
+    HWND front = ::GetLastActivePopup(window);
+    ::SetForegroundWindow(front != NULL ? front : window);
+    return true;
+  }
+  return false;
 }
 
 static int Run(LPTSTR lpCmdLine) {
