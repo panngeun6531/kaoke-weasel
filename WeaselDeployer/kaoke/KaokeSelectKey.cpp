@@ -19,16 +19,22 @@ constexpr std::string_view kProcKey = "engine/processors/@before 1";
 constexpr std::string_view kBindKey = "key_binder/bindings/+";
 
 // The managed lines of the Task 1 goldens (tests/settings/*.custom.yaml),
-// without their indentation. kBindKeyLine is the key line the editor writes
-// when the block does not exist; it carries no marker.
+// without their indentation. Each mode binds Return and numpad Enter
+// (KP_Enter). kBindKeyLine is the key line the editor writes when the block
+// does not exist; it carries no marker.
 constexpr std::string_view kProcLine =
     "\"engine/processors/@before 1\": lua_processor@*kaoke_space"
     "  # kaoke-settings";
 constexpr std::string_view kEnterEntry =
     "- { when: has_menu, accept: Return, send: Shift+space }"
     "  # kaoke-settings";
+constexpr std::string_view kEnterKpEntry =
+    "- { when: has_menu, accept: KP_Enter, send: Shift+space }"
+    "  # kaoke-settings";
 constexpr std::string_view kBothEntry =
     "- { when: has_menu, accept: Return, send: space }  # kaoke-settings";
+constexpr std::string_view kBothKpEntry =
+    "- { when: has_menu, accept: KP_Enter, send: space }  # kaoke-settings";
 constexpr std::string_view kBindKeyLine = "\"key_binder/bindings/+\":";
 
 // librime keys that pull in or merge other content: the editor cannot see
@@ -72,9 +78,25 @@ struct Doc {
   std::optional<size_t> item_indent;
   std::vector<size_t> managed;  // marked lines, all in their expected places
   int proc = 0;
-  int enter = 0;
-  int both = 0;
+  int enter = 0;     // kEnterEntry lines
+  int enter_kp = 0;  // kEnterKpEntry lines
+  int both = 0;      // kBothEntry lines
+  int both_kp = 0;   // kBothKpEntry lines
 };
+
+// The managed-line counts of each mode: exactly these, nothing else.
+bool IsSpaceMode(const Doc& d) {
+  return d.proc == 0 && d.enter == 0 && d.enter_kp == 0 && d.both == 0 &&
+         d.both_kp == 0;
+}
+bool IsEnterMode(const Doc& d) {
+  return d.proc == 1 && d.enter == 1 && d.enter_kp == 1 && d.both == 0 &&
+         d.both_kp == 0;
+}
+bool IsBothMode(const Doc& d) {
+  return d.proc == 0 && d.enter == 0 && d.enter_kp == 0 && d.both == 1 &&
+         d.both_kp == 1;
+}
 
 struct KeyInfo {
   std::string_view text;  // the key without quotes (not unescaped)
@@ -533,11 +555,19 @@ const wchar_t* CheckMarkedLine(Doc* d, size_t i) {
         ln.indent != d->child_indent)
       return kMisplaced;
     ++d->proc;
-  } else if (rest == kEnterEntry || rest == kBothEntry) {
+  } else if (rest == kEnterEntry || rest == kEnterKpEntry ||
+             rest == kBothEntry || rest == kBothKpEntry) {
     if (!d->bind || i <= *d->bind || i >= d->bind_end || !d->item_indent ||
         ln.indent != *d->item_indent)
       return kMisplaced;
-    ++(rest == kEnterEntry ? d->enter : d->both);
+    if (rest == kEnterEntry)
+      ++d->enter;
+    else if (rest == kEnterKpEntry)
+      ++d->enter_kp;
+    else if (rest == kBothEntry)
+      ++d->both;
+    else
+      ++d->both_kp;
   } else {
     return kChanged;
   }
@@ -629,7 +659,8 @@ YamlEdit Done(std::string text) noexcept {
 std::vector<bool> EmptyScaffolding(const Doc& d, const Doc& s) {
   std::vector<bool> drop(s.lines.size(), false);
   bool key_dropped = false;
-  if (s.bind && d.enter + d.both > 0 && !HasBody(s, *s.bind + 1, s.bind_end) &&
+  if (s.bind && d.enter + d.enter_kp + d.both + d.both_kp > 0 &&
+      !HasBody(s, *s.bind + 1, s.bind_end) &&
       s.lines[*s.bind].body.substr(s.lines[*s.bind].indent) == kBindKeyLine) {
     drop[*s.bind] = true;
     key_dropped = true;
@@ -666,20 +697,23 @@ Plan PlanManaged(const Doc& t, SelectKey mode, const std::string& nl) {
   Plan plan;
   const size_t p = *t.patch;
   const std::string ci(t.child_indent, ' ');
-  const std::string entry(mode == SelectKey::kEnter ? kEnterEntry : kBothEntry);
-  if (mode == SelectKey::kEnter)
+  const bool enter = mode == SelectKey::kEnter;
+  const std::string entry(enter ? kEnterEntry : kBothEntry);
+  const std::string kp_entry(enter ? kEnterKpEntry : kBothKpEntry);
+  if (enter)
     plan.ins.push_back({p + 1, ci + std::string(kProcLine) + nl});
   if (t.bind) {
     const size_t kb = *t.bind;
     const size_t ii = t.item_indent ? *t.item_indent : t.lines[kb].indent + 2;
     const size_t at = LastBody(t, kb + 1, t.bind_end).value_or(kb) + 1;
-    plan.ins.push_back({at, std::string(ii, ' ') + entry + nl});
+    const std::string in(ii, ' ');
+    plan.ins.push_back({at, in + entry + nl + in + kp_entry + nl});
   } else {
     plan.created_key = true;
     const size_t at = LastBody(t, p + 1, t.patch_end).value_or(p) + 1;
-    plan.ins.push_back({at, ci + std::string(kBindKeyLine) + nl +
-                                std::string(t.child_indent + 2, ' ') + entry +
-                                nl});
+    const std::string in(t.child_indent + 2, ' ');
+    plan.ins.push_back({at, ci + std::string(kBindKeyLine) + nl + in + entry +
+                                nl + in + kp_entry + nl});
   }
   return plan;
 }
@@ -701,9 +735,7 @@ bool CheckInserted(const std::string& out, const Doc& t, const Plan& plan,
   Doc check;
   if (Analyze(out, &check)) return false;
   const bool mode_ok =
-      mode == SelectKey::kEnter
-          ? (check.proc == 1 && check.enter == 1 && check.both == 0)
-          : (check.proc == 0 && check.enter == 0 && check.both == 1);
+      mode == SelectKey::kEnter ? IsEnterMode(check) : IsBothMode(check);
   if (!mode_ok) return false;
   std::vector<bool> drop = ManagedMask(check);
   if (plan.created_key) {
@@ -764,9 +796,9 @@ std::optional<SelectKey> ReadSelectKey(std::string_view current) noexcept {
   try {
     Doc d;
     if (Analyze(current, &d)) return std::nullopt;
-    if (d.proc == 0 && d.enter == 0 && d.both == 0) return SelectKey::kSpace;
-    if (d.proc == 1 && d.enter == 1 && d.both == 0) return SelectKey::kEnter;
-    if (d.proc == 0 && d.enter == 0 && d.both == 1) return SelectKey::kBoth;
+    if (IsSpaceMode(d)) return SelectKey::kSpace;
+    if (IsEnterMode(d)) return SelectKey::kEnter;
+    if (IsBothMode(d)) return SelectKey::kBoth;
     return std::nullopt;
   } catch (...) {
     return std::nullopt;

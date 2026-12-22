@@ -263,7 +263,7 @@ SaveOutcome detail::SaveAndDeployWith(const std::vector<FileChange>& changes,
   if (!Restore(pending, pending.size(), write))
     return SaveOutcome::kRestoreFailed;
   return CallDeploy(deploy) ? SaveOutcome::kDeployFailedRestored
-                            : SaveOutcome::kRestoreFailed;
+                            : SaveOutcome::kDeployBusyRestored;
 }
 
 }  // namespace kaoke::settings

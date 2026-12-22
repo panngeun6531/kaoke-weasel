@@ -14,6 +14,8 @@ constexpr wchar_t kNotSavedRestored[] =
     L"ບັນທຶກບໍ່ສຳເລັດ, ໄດ້ຄືນຄ່າເກົ່າແລ້ວ / Not saved; previous settings "
     L"restored";
 constexpr wchar_t kTryAgain[] = L"ລອງໃໝ່ອີກຄັ້ງ / try again";
+constexpr wchar_t kNotSavedFile[] =
+    L"ບັນທຶກບໍ່ສຳເລັດ / Not saved; a file could not be restored";
 constexpr wchar_t kAlreadyUsed[] = L"ຄຳຫຍໍ້ນີ້ມີແລ້ວ / already used";
 constexpr wchar_t kNormalSpelling[] =
     L"ຄຳຫຍໍ້ນີ້ກົງກັບການສະກົດປົກກະຕິ / also a normal spelling — your "
@@ -149,6 +151,12 @@ bool BuildChanges(const SettingsState& state, SelectKey mode,
   }
 }
 
+bool HasUnsavedChanges(const SettingsState& state, SelectKey mode,
+                       const std::optional<PhraseFile>& phrases) noexcept {
+  std::vector<FileChange> changes;
+  return BuildChanges(state, mode, phrases, &changes) && !changes.empty();
+}
+
 SettingsSave SaveSettings(const SettingsState& state, SelectKey mode,
                           const std::optional<PhraseFile>& phrases,
                           const std::function<bool()>& deploy) noexcept {
@@ -173,6 +181,8 @@ SettingsSave SaveSettings(const SettingsState& state, SelectKey mode,
         return SettingsSave::kWriteFailed;
       case SaveOutcome::kDeployFailedRestored:
         return SettingsSave::kDeployFailedRestored;
+      case SaveOutcome::kDeployBusyRestored:
+        return SettingsSave::kDeployBusyRestored;
       default:
         return SettingsSave::kRestoreFailed;
     }
@@ -189,9 +199,17 @@ std::wstring SaveFailureMessage(SettingsSave result,
     case SettingsSave::kWriteFailed:
     case SettingsSave::kDeployFailedRestored:
       return kNotSavedRestored;
-    case SettingsSave::kRestoreFailed:
+    case SettingsSave::kDeployBusyRestored:
       return std::wstring(kNotSavedRestored) + L"\r\n\r\n" +
-             user_dir.wstring() + L"\r\n\r\n" + kTryAgain;
+             L"The files are back as they were, but the deployer is busy, "
+             L"so they are not applied yet. Wait a moment." +
+             L"\r\n\r\n" + kTryAgain;
+    case SettingsSave::kRestoreFailed:
+      return std::wstring(kNotSavedFile) + L"\r\n\r\n" +
+             L"The old file is kept as <name>.bak (for example "
+             L"lao_karaoke.custom.yaml.bak) in this folder:" + L"\r\n\r\n" +
+             user_dir.wstring() + L"\r\n\r\n" +
+             L"Copy it back over <name> by hand, then open Settings again.";
     case SettingsSave::kChangedOnDisk:
       return L"Not saved: a settings file was changed by another program "
              L"(or cannot be read) after this window opened. Nothing was "
@@ -221,6 +239,13 @@ PhraseCheck CheckPhrase(std::wstring_view word, std::wstring_view code,
     }
   }
   return check;
+}
+
+std::wstring TrimShortWord(std::wstring_view text) {
+  const size_t first = text.find_first_not_of(L' ');
+  if (first == std::wstring_view::npos) return std::wstring();
+  const size_t last = text.find_last_not_of(L' ');
+  return std::wstring(text.substr(first, last - first + 1));
 }
 
 std::wstring PhraseCheckText(const PhraseCheck& check, std::wstring_view word,

@@ -79,6 +79,9 @@ class KaokeSettingsDialog : public CDialogImpl<KaokeSettingsDialog> {
   // buttons when the phrase file is refused; Edit/Delete need a selection.
   // `on` false disables every control and the Close item (a save runs).
   void EnableControls(bool on);
+  // M6: true when the window may close: no save runs and either nothing is
+  // unsaved or the user answers Yes to kDiscardChanges.
+  bool ConfirmDiscard();
   // Ends a save once the thread is done (kSaveDone or the fallback timer):
   // joins it, then closes the window or shows the failure. Does nothing
   // unless a save runs and its thread has finished.

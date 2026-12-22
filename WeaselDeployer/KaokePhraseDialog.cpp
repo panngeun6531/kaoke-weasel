@@ -1,6 +1,8 @@
 #include "stdafx.h"
 #include "KaokePhraseDialog.h"
 
+#include <imm.h>
+
 #include <utility>
 
 namespace ks = kaoke::settings;
@@ -45,6 +47,12 @@ LRESULT KaokePhraseDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
   auto_fill_box_.Attach(GetDlgItem(IDC_KAOKE_AUTOFILL));
   full_word_.LimitText(kFullWordLimit);
   short_word_.LimitText(kShortWordLimit);
+  // F1: the Short word is Latin (a-z). No IME in its edit box, not even
+  // Kaoke's own in Lao mode: the letters typed go in as they are.
+  COMBOBOXINFO cbi = {};
+  cbi.cbSize = sizeof(cbi);
+  if (::GetComboBoxInfo(short_word_, &cbi) && cbi.hwndItem != NULL)
+    ::ImmAssociateContextEx(cbi.hwndItem, NULL, 0);
   auto_fill_box_.SetCheck(auto_fill_.auto_fill() ? BST_CHECKED
                                                  : BST_UNCHECKED);
   try {
@@ -187,5 +195,6 @@ std::wstring KaokePhraseDialog::FullWord() const {
 }
 
 std::wstring KaokePhraseDialog::ShortWord() const {
-  return TextOf(short_word_.m_hWnd);
+  // F1: spaces around the short word are not part of it.
+  return ks::TrimShortWord(TextOf(short_word_.m_hWnd));
 }

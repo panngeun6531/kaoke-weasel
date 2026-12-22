@@ -33,6 +33,11 @@ constexpr wchar_t kLoadFailedStatus[] =
     L"The settings files could not be read (out of memory). Nothing will be "
     L"changed; close this window and open Settings again.";
 
+// M6: asked (Yes/No) when Cancel, Esc or the window's X would drop
+// unsaved changes.
+constexpr wchar_t kDiscardChanges[] =
+    L"ຖິ້ມການປ່ຽນແປງບໍ? / Discard changes?";
+
 // The list view's column headings.
 constexpr wchar_t kColumnShortWord[] = L"ຄຳຫຍໍ້ / Short word";
 constexpr wchar_t kColumnFullWord[] = L"ຄຳເຕັມ / Full word";
@@ -70,6 +75,7 @@ enum class SettingsSave {
   kWriteFailed,           // SaveOutcome::kWriteFailed
   kDeployFailedRestored,  // SaveOutcome::kDeployFailedRestored
   kRestoreFailed,         // SaveOutcome::kRestoreFailed
+  kDeployBusyRestored,    // SaveOutcome::kDeployBusyRestored
   kChangedOnDisk,  // a file to be written is no longer the bytes the window
                    // read (another program changed it): nothing written
   kNotSaved,       // the edit could not be made (refused, out of memory):
@@ -84,6 +90,12 @@ bool BuildChanges(const SettingsState& state, SelectKey mode,
                   const std::optional<PhraseFile>& phrases,
                   std::vector<FileChange>* out) noexcept;
 
+// M6: true when Save would write a file (BuildChanges succeeds with at least
+// one change). A style saved by the style dialog and not yet deployed does
+// not count: it is already saved. Never throws.
+bool HasUnsavedChanges(const SettingsState& state, SelectKey mode,
+                       const std::optional<PhraseFile>& phrases) noexcept;
+
 // BuildChanges, then (if anything is to be written) checks that every file
 // to be written still has the bytes in `state`, then SaveAndDeploy. Never
 // throws. Runs on the window's worker thread: it touches no window.
@@ -92,8 +104,10 @@ SettingsSave SaveSettings(const SettingsState& state, SelectKey mode,
                           const std::function<bool()>& deploy) noexcept;
 
 // The message shown when a save did not succeed ("" for kSaved). For
-// kRestoreFailed it also names `user_dir` and asks to try again: a deploy
-// that stays busy ends there even though the files were put back.
+// kRestoreFailed it says a file could not be put back, that its old bytes
+// are in "<name>.bak", and names `user_dir` (a second Save would only find
+// the file changed on disk). For kDeployBusyRestored it says
+// the old files are back but not yet deployed, and asks to try again.
 std::wstring SaveFailureMessage(SettingsSave result,
                                 const std::filesystem::path& user_dir);
 
@@ -115,6 +129,10 @@ PhraseCheck CheckPhrase(std::wstring_view word, std::wstring_view code,
                         const PhraseFile& phrases,
                         std::optional<size_t> except_line,
                         const std::vector<const Dictionary*>& dicts);
+
+// F1: the Short word box's text without its leading and trailing ASCII
+// spaces (U+0020), as the dialog checks and saves it.
+std::wstring TrimShortWord(std::wstring_view text);
 
 // The dialog's warning line for `check` ("" when there is nothing to say).
 // An empty field says nothing: OK is just disabled. Never contains the

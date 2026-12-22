@@ -392,8 +392,21 @@ static const std::string kProc =
     "  # kaoke-settings";
 static const std::string kEnterE =
     "- { when: has_menu, accept: Return, send: Shift+space }  # kaoke-settings";
+static const std::string kEnterK =
+    "- { when: has_menu, accept: KP_Enter, send: Shift+space }"
+    "  # kaoke-settings";
 static const std::string kBothE =
     "- { when: has_menu, accept: Return, send: space }  # kaoke-settings";
+static const std::string kBothK =
+    "- { when: has_menu, accept: KP_Enter, send: space }  # kaoke-settings";
+// A mode's two managed bindings entries (Return, then numpad Enter) at
+// indentation `in`, each ended by `nl`.
+static std::string EnterEs(const std::string& in, const std::string& nl = "\n") {
+  return in + kEnterE + nl + in + kEnterK + nl;
+}
+static std::string BothEs(const std::string& in, const std::string& nl = "\n") {
+  return in + kBothE + nl + in + kBothK + nl;
+}
 static const std::string kKey = "\"key_binder/bindings/+\":";
 static const std::string kUser =
     "# my note\npatch:\n  \"menu/page_size\": 7\n  \"key_binder/bindings/+\":\n"
@@ -445,8 +458,8 @@ static void test_yaml_goldens() {
   auto s = ApplySelectKey("", SelectKey::kSpace);
   CHECK(!s.refused && s.text.empty());
   // The constants agree with the goldens line for line.
-  CHECK(enter == "patch:\n  " + kProc + "\n  " + kKey + "\n    " + kEnterE + "\n");
-  CHECK(both == "patch:\n  " + kKey + "\n    " + kBothE + "\n");
+  CHECK(enter == "patch:\n  " + kProc + "\n  " + kKey + "\n" + EnterEs("    "));
+  CHECK(both == "patch:\n  " + kKey + "\n" + BothEs("    "));
   // Back to Space from either golden: an empty file again.
   CHECK(ApplySelectKey(enter, SelectKey::kSpace).text.empty());
   CHECK(ApplySelectKey(both, SelectKey::kSpace).text.empty());
@@ -460,8 +473,8 @@ static void test_yaml_preserves_user_content() {
   CHECK(e.text ==
         "# my note\npatch:\n  " + kProc + "\n  \"menu/page_size\": 7\n"
         "  \"key_binder/bindings/+\":\n"
-        "    - { when: always, accept: Control+j, send: Down }\n    " +
-            kEnterE + "\ncustomization:\n  distribution_code_name: x\n");
+        "    - { when: always, accept: Control+j, send: Down }\n" +
+            EnterEs("    ") + "customization:\n  distribution_code_name: x\n");
   // Every user line is kept, in order.
   const auto user_lines = SplitLf(kUser);
   const auto out_lines = SplitLf(e.text);
@@ -473,14 +486,17 @@ static void test_yaml_preserves_user_content() {
   }
   const size_t cj = e.text.find("Control+j");
   const size_t ret = e.text.find("accept: Return");
+  const size_t kp = e.text.find("accept: KP_Enter");
   CHECK(cj != std::string::npos && ret != std::string::npos && cj < ret);
+  CHECK(kp != std::string::npos && ret < kp);
   // Byte-identical round trip.
   auto s = ApplySelectKey(e.text, SelectKey::kSpace);
   CHECK(!s.refused && s.text == kUser);
   auto b = ApplySelectKey(e.text, SelectKey::kBoth);
   CHECK(!b.refused);
   CHECK(b.text.find("engine/processors") == std::string::npos);
-  CHECK(Count(b.text, kBothE) == 1);
+  CHECK(Count(b.text, kBothE) == 1 && Count(b.text, kBothK) == 1);
+  CHECK(Count(b.text, "Shift+space") == 0);
   CHECK(Count(b.text, "key_binder/bindings/+") == 1);
   CHECK(ApplySelectKey(b.text, SelectKey::kSpace).text == kUser);
   // Space on a file with no managed lines changes nothing.
@@ -518,14 +534,14 @@ static void test_yaml_crlf_bom() {
       }
     }
     CHECK(all_crlf);
-    CHECK(lf == (m == SelectKey::kEnter ? 6u : 5u));
+    CHECK(lf == (m == SelectKey::kEnter ? 7u : 6u));
     CHECK(ApplySelectKey(e.text, SelectKey::kSpace).text == in);
   }
   // No patch: yet; it is appended with CRLF after the BOM file's content.
   auto a = ApplySelectKey("\xEF\xBB\xBF" "a: 1\r\n", SelectKey::kBoth);
   CHECK(!a.refused);
-  CHECK(a.text == "\xEF\xBB\xBF" "a: 1\r\npatch:\r\n  " + kKey + "\r\n    " +
-                      kBothE + "\r\n");
+  CHECK(a.text == "\xEF\xBB\xBF" "a: 1\r\npatch:\r\n  " + kKey + "\r\n" +
+                      BothEs("    ", "\r\n"));
   CHECK(ApplySelectKey(a.text, SelectKey::kSpace).text ==
         "\xEF\xBB\xBF" "a: 1\r\n");
 }
@@ -535,7 +551,7 @@ static void test_yaml_indent_4() {
   auto e = ApplySelectKey(in, SelectKey::kEnter);
   CHECK(!e.refused);
   CHECK(e.text == "patch:\n    " + kProc + "\n    \"menu/page_size\": 7\n    " +
-                      kKey + "\n      " + kEnterE + "\n");
+                      kKey + "\n" + EnterEs("      "));
   CHECK(ApplySelectKey(e.text, SelectKey::kSpace).text == in);
 }
 
@@ -565,6 +581,13 @@ static void test_yaml_refuses() {
           "  # kaoke-settings\n",
       "patch:\n  " + kKey + "\n    " + kBothE + " \n",
       "patch:\n  " + kKey + "\n    # " + kBothE + "\n",
+      // the same for the numpad Enter entries
+      "patch:\n  a: 1\nfoo:\n  " + kKey + "\n    " + kEnterK + "\n",
+      "patch:\n  \"menu\":\n    " + kBothK + "\n",
+      "patch:\n  " + kKey +
+          "\n    - { when: has_menu, accept: KP_Enter, send: Control+space }"
+          "  # kaoke-settings\n",
+      "patch:\n  " + kKey + "\n    " + kBothK + " \n",
       "  patch:\n    a: 1\n",                                     // indented
       "foo:\n  patch:\n    a: 1\n",                             // indented
       "\"patch\":\n  a: 1\n",                                   // odd spelling
@@ -636,9 +659,42 @@ static void test_yaml_read_mode() {
   CHECK(!ReadSelectKey("patch:\n  " + kKey + "\n    " + kBothE + "\n    " +
                        kBothE + "\n")
              .has_value());
+  // Numpad Enter: each mode needs both of its entries, and only those.
+  CHECK(!ReadSelectKey("patch:\n  " + kProc + "\n  " + kKey + "\n    " +
+                       kEnterE + "\n")
+             .has_value());
+  CHECK(!ReadSelectKey("patch:\n  " + kProc + "\n  " + kKey + "\n    " +
+                       kEnterK + "\n")
+             .has_value());
+  CHECK(!ReadSelectKey("patch:\n  " + kKey + "\n" + EnterEs("    "))
+             .has_value());
+  CHECK(!ReadSelectKey("patch:\n  " + kKey + "\n    " + kBothE + "\n")
+             .has_value());
+  CHECK(!ReadSelectKey("patch:\n  " + kKey + "\n    " + kBothK + "\n")
+             .has_value());
+  CHECK(!ReadSelectKey("patch:\n  " + kKey + "\n" + BothEs("    ") + "    " +
+                       kBothK + "\n")
+             .has_value());
+  CHECK(!ReadSelectKey("patch:\n  " + kKey + "\n    " + kBothE + "\n    " +
+                       kEnterK + "\n")
+             .has_value());
+  CHECK(!ReadSelectKey("patch:\n  " + kProc + "\n  " + kKey + "\n" +
+                       EnterEs("    ") + "    " + kBothK + "\n")
+             .has_value());
+  // An entry order the editor does not write still reads as the mode.
+  CHECK(ReadSelectKey("patch:\n  " + kKey + "\n    " + kBothK + "\n    " +
+                      kBothE + "\n") == SelectKey::kBoth);
   // ... but Apply still rewrites them cleanly.
   CHECK(ApplySelectKey("patch:\n  " + kProc + "\n", SelectKey::kBoth).text ==
         both);
+  // A file with only the Return entry (no numpad Enter) is rewritten whole.
+  CHECK(ApplySelectKey("patch:\n  " + kProc + "\n  " + kKey + "\n    " +
+                           kEnterE + "\n",
+                       SelectKey::kEnter)
+            .text == enter);
+  CHECK(ApplySelectKey("patch:\n  " + kKey + "\n    " + kBothE + "\n",
+                       SelectKey::kBoth)
+            .text == both);
 }
 
 static void test_yaml_key_spellings() {
@@ -648,7 +704,7 @@ static void test_yaml_key_spellings() {
                            "\n    - { when: always, accept: Control+j, send: Down }\n";
     auto b = ApplySelectKey(in, SelectKey::kBoth);
     CHECK(!b.refused);
-    CHECK(b.text == in + "    " + kBothE + "\n");
+    CHECK(b.text == in + BothEs("    "));
     CHECK(Count(b.text, "key_binder/bindings/+") == 1);
     CHECK(ApplySelectKey(b.text, SelectKey::kSpace).text == in);
   }
@@ -657,7 +713,7 @@ static void test_yaml_key_spellings() {
   auto e = ApplySelectKey(c, SelectKey::kEnter);
   CHECK(!e.refused);
   CHECK(e.text == "patch:  # mine\n  " + kProc + "\n  a: 1\n  " + kKey +
-                      "\n    " + kEnterE + "\n");
+                      "\n" + EnterEs("    "));
   CHECK(ApplySelectKey(e.text, SelectKey::kSpace).text == c);
   // Space drops a left-empty key or patch: line only in the exact form the
   // editor writes; lines the user spelled or commented are kept.
@@ -679,7 +735,7 @@ static void test_yaml_items_at_key_indent() {
   CHECK(!b.refused);
   CHECK(b.text ==
         "patch:\n  key_binder/bindings/+:\n  - { when: always, accept: "
-        "Control+j, send: Down }\n  " + kBothE + "\n  \"menu/page_size\": 7\n");
+        "Control+j, send: Down }\n" + BothEs("  ") + "  \"menu/page_size\": 7\n");
   CHECK(ReadSelectKey(b.text) == SelectKey::kBoth);
   CHECK(ApplySelectKey(b.text, SelectKey::kSpace).text == in);
 }
@@ -693,7 +749,7 @@ static void test_yaml_comments_and_block_scalars() {
   CHECK(e.text ==
         "---\n# head\npatch:\n  " + kProc + "\n  # top note\n"
         "  \"schema/description\": |\n    text\n    # not a comment\n  " +
-            kKey + "\n    " + kEnterE + "\n\n  # trailing\ncustomization:\n"
+            kKey + "\n" + EnterEs("    ") + "\n  # trailing\ncustomization:\n"
             "  x: 1\n");
   CHECK(ApplySelectKey(e.text, SelectKey::kSpace).text == in);
   // A marked line inside a block scalar is refused.
@@ -705,24 +761,24 @@ static void test_yaml_no_patch_and_unterminated() {
   const std::string other = "customization:\n  x: 1\n";
   auto b = ApplySelectKey(other, SelectKey::kBoth);
   CHECK(!b.refused);
-  CHECK(b.text == other + "patch:\n  " + kKey + "\n    " + kBothE + "\n");
+  CHECK(b.text == other + "patch:\n  " + kKey + "\n" + BothEs("    "));
   CHECK(ApplySelectKey(b.text, SelectKey::kSpace).text == other);
   // An unterminated last line gains a terminator, and nothing else changes.
   auto u = ApplySelectKey("patch:\n  a: 1", SelectKey::kEnter);
   CHECK(!u.refused);
-  CHECK(u.text == "patch:\n  " + kProc + "\n  a: 1\n  " + kKey + "\n    " +
-                      kEnterE + "\n");
+  CHECK(u.text == "patch:\n  " + kProc + "\n  a: 1\n  " + kKey + "\n" +
+                      EnterEs("    "));
   CHECK(ApplySelectKey(u.text, SelectKey::kSpace).text == "patch:\n  a: 1\n");
   auto v = ApplySelectKey("a: 1", SelectKey::kBoth);
   CHECK(!v.refused);
-  CHECK(v.text == "a: 1\npatch:\n  " + kKey + "\n    " + kBothE + "\n");
+  CHECK(v.text == "a: 1\npatch:\n  " + kKey + "\n" + BothEs("    "));
   // A user's empty patch: is left alone by Space.
   CHECK(ApplySelectKey("patch:\n", SelectKey::kSpace).text == "patch:\n");
   // Comments-only file: Space leaves it, Enter appends.
   CHECK(ApplySelectKey("# only\n", SelectKey::kSpace).text == "# only\n");
   CHECK(ApplySelectKey("# only\n", SelectKey::kEnter).text ==
-        "# only\npatch:\n  " + kProc + "\n  " + kKey + "\n    " + kEnterE +
-            "\n");
+        "# only\npatch:\n  " + kProc + "\n  " + kKey + "\n" +
+            EnterEs("    "));
 }
 
 static void test_yaml_line_endings() {
@@ -731,12 +787,12 @@ static void test_yaml_line_endings() {
     auto e = ApplySelectKey(in, SelectKey::kEnter);
     CHECK(!e.refused);
     CHECK(e.text == "patch:\r\n  " + kProc + "\r\n  a: 1\n  b: 2\r\n  " + kKey +
-                        "\r\n    " + kEnterE + "\r\n");
+                        "\r\n" + EnterEs("    ", "\r\n"));
     CHECK(ApplySelectKey(e.text, SelectKey::kSpace).text == in);
     const std::string lf_first = "a: 1\nb: 2\r\n";
     auto b = ApplySelectKey(lf_first, SelectKey::kBoth);
     CHECK(!b.refused);
-    CHECK(b.text == lf_first + "patch:\n  " + kKey + "\n    " + kBothE + "\n");
+    CHECK(b.text == lf_first + "patch:\n  " + kKey + "\n" + BothEs("    "));
     CHECK(ApplySelectKey(b.text, SelectKey::kSpace).text == lf_first);
   }
   {  // BOM-only file
@@ -753,8 +809,8 @@ static void test_yaml_line_endings() {
     const std::string in = "---\r\npatch:\r\n  a: 1\r\n";
     auto b = ApplySelectKey(in, SelectKey::kBoth);
     CHECK(!b.refused);
-    CHECK(b.text == "---\r\npatch:\r\n  a: 1\r\n  " + kKey + "\r\n    " +
-                        kBothE + "\r\n");
+    CHECK(b.text == "---\r\npatch:\r\n  a: 1\r\n  " + kKey + "\r\n" +
+                        BothEs("    ", "\r\n"));
     CHECK(ApplySelectKey(b.text, SelectKey::kSpace).text == in);
   }
 }
@@ -792,12 +848,12 @@ static void test_yaml_quoted_flow_items() {
     auto e = ApplySelectKey(in, SelectKey::kEnter);
     CHECK(!e.refused);
     CHECK(e.text == "patch:\n  " + kProc + "\n  " + kKey + "\n" + item +
-                        "    " + kEnterE + "\n");
+                        EnterEs("    "));
     CHECK(ReadSelectKey(e.text) == SelectKey::kEnter);
     CHECK(ApplySelectKey(e.text, SelectKey::kSpace).text == in);
     auto b = ApplySelectKey(in, SelectKey::kBoth);
     CHECK(!b.refused);
-    CHECK(b.text == in + "    " + kBothE + "\n");
+    CHECK(b.text == in + BothEs("    "));
     CHECK(ReadSelectKey(b.text) == SelectKey::kBoth);
     CHECK(ApplySelectKey(b.text, SelectKey::kSpace).text == in);
   }
@@ -911,12 +967,13 @@ static void test_save_restores_on_deploy_failure() {
   CHECK(Get(Plus(a, L".bak")) == std::optional<std::string>("A old\n"));
   CHECK(Get(Plus(b, L".bak")) == std::optional<std::string>("B old\r\n"));
   CHECK(!Exists(Plus(a, L".tmp")) && !Exists(Plus(b, L".tmp")));
-  // The second deploy fails too: kRestoreFailed, the files are still back.
+  // The second deploy fails too (a busy deployer): kDeployBusyRestored, the
+  // files are still back.
   n = 0;
   CHECK(SaveAndDeploy(ch, [&n] {
           ++n;
           return false;
-        }) == SaveOutcome::kRestoreFailed);
+        }) == SaveOutcome::kDeployBusyRestored);
   CHECK(n == 2);
   CHECK(Get(a) == std::optional<std::string>("A old\n"));
   CHECK(Get(b) == std::optional<std::string>("B old\r\n"));
@@ -1176,8 +1233,8 @@ static void test_action_select_key() {
   CHECK(deploys == 1);
   CHECK(Get(custom) == std::optional<std::string>(
                            "# my note\npatch:\n  " + kProc +
-                           "\n  \"menu/page_size\": 7\n  " + kKey + "\n    " +
-                           kEnterE + "\n"));
+                           "\n  \"menu/page_size\": 7\n  " + kKey + "\n" +
+                           EnterEs("    ")));
   CHECK(Get(Plus(custom, L".bak")) == std::optional<std::string>(hand));
   CHECK(!Exists(Plus(custom, L".tmp")));
   // Enter again: no change, no deploy.
@@ -1210,6 +1267,14 @@ static void test_action_select_key() {
   CHECK(RunSettingsAction({sel, L"both"}, p, [&n] { return ++n > 1; }) ==
         kExitFailed);
   CHECK(n == 2 && !Exists(custom));
+  // Every deploy fails (the files are back, not deployed): still exit 1.
+  Put(custom, hand);
+  n = 0;
+  CHECK(RunSettingsAction({sel, L"both"}, p, [&n] {
+          ++n;
+          return false;
+        }) == kExitFailed);
+  CHECK(n == 2 && Get(custom) == std::optional<std::string>(hand));
 }
 
 static void test_action_add_phrase() {
@@ -1299,6 +1364,9 @@ static void test_window_title_and_labels() {
         L"\u0e84\u0eb3\u0eab\u0e8d\u0ecd\u0ec9 / Short word");
   CHECK(std::wstring(kColumnFullWord) ==
         L"\u0e84\u0eb3\u0ec0\u0e95\u0eb1\u0ea1 / Full word");
+  CHECK(std::wstring(kDiscardChanges) ==
+        L"\u0e96\u0eb4\u0ec9\u0ea1\u0e81\u0eb2\u0e99\u0e9b\u0ec8\u0ebd"
+        L"\u0e99\u0ec1\u0e9b\u0e87\u0e9a\u0ecd? / Discard changes?");
 }
 
 static void test_window_load_states() {
@@ -1376,6 +1444,38 @@ static void test_window_build_changes() {
   CHECK(BuildChanges(s, SelectKey::kSpace, edited, &ch) && ch.empty());
 }
 
+// M6: Cancel, Esc and X ask only when Save would write something.
+static void test_window_unsaved_changes() {
+  const fs::path dir = FreshDir(L"window-unsaved");
+  const fs::path custom = dir / L"lao_karaoke.custom.yaml";
+  SettingsState s = LoadSettings(dir);
+  // As opened: nothing unsaved.
+  CHECK(!HasUnsavedChanges(s, s.mode, s.phrases));
+  // Another mode, or another list, is unsaved.
+  CHECK(HasUnsavedChanges(s, SelectKey::kEnter, s.phrases));
+  CHECK(HasUnsavedChanges(s, SelectKey::kBoth, s.phrases));
+  std::optional<PhraseFile> edited = s.phrases;
+  CHECK(edited.has_value() && edited->Add(L"\u0e82\u0ead\u0e8d", L"khoi"));
+  CHECK(HasUnsavedChanges(s, s.mode, edited));
+  // Added then removed again: the same bytes, nothing unsaved.
+  if (edited) {
+    const auto entries = edited->Entries();
+    CHECK(entries.size() == 1 && edited->Remove(entries.at(0)));
+  }
+  CHECK(!HasUnsavedChanges(s, s.mode, edited));
+  // A refused custom file never counts, whatever the radio says.
+  Put(custom, "patch: {\n");
+  s = LoadSettings(dir);
+  CHECK(s.custom.refused);
+  CHECK(!HasUnsavedChanges(s, SelectKey::kEnter, s.phrases));
+  // A file in Enter mode, still Enter: nothing unsaved; Space: unsaved.
+  Put(custom, ApplySelectKey("", SelectKey::kEnter).text);
+  s = LoadSettings(dir);
+  CHECK(!s.custom.refused && s.mode == SelectKey::kEnter);
+  CHECK(!HasUnsavedChanges(s, SelectKey::kEnter, s.phrases));
+  CHECK(HasUnsavedChanges(s, SelectKey::kSpace, s.phrases));
+}
+
 static void test_window_save() {
   const fs::path dir = FreshDir(L"window-save");
   const fs::path custom = dir / L"lao_karaoke.custom.yaml";
@@ -1408,9 +1508,9 @@ static void test_window_save() {
         SettingsSave::kDeployFailedRestored);
   CHECK(Get(custom) == std::optional<std::string>(custom_before));
   CHECK(Get(phrase) == std::optional<std::string>(phrase_before));
-  // Every deploy fails: kRestoreFailed (the files are still put back).
+  // Every deploy fails: kDeployBusyRestored (the files are still put back).
   CHECK(SaveSettings(s, SelectKey::kBoth, edited, [] { return false; }) ==
-        SettingsSave::kRestoreFailed);
+        SettingsSave::kDeployBusyRestored);
   CHECK(Get(custom) == std::optional<std::string>(custom_before));
   // Another program changed a file after the window read it: nothing is
   // written (not even the other file) and nothing deployed.
@@ -1440,9 +1540,28 @@ static void test_window_messages() {
   CHECK(SaveFailureMessage(SettingsSave::kWriteFailed, user) == restored);
   CHECK(SaveFailureMessage(SettingsSave::kDeployFailedRestored, user) ==
         restored);
+  // M1: a real restore failure does not claim the files are back; it names
+  // the .bak and the folder.
   const std::wstring rf = SaveFailureMessage(SettingsSave::kRestoreFailed, user);
-  CHECK(rf.rfind(restored, 0) == 0);
-  CHECK(Has(rf, user.wstring()) && Has(rf, L"try again"));
+  CHECK(rf ==
+        L"\u0e9a\u0eb1\u0e99\u0e97\u0eb6\u0e81\u0e9a\u0ecd\u0ec8\u0eaa\u0eb3"
+        L"\u0ec0\u0ea5\u0eb1\u0e94 / Not saved; a file could not be restored"
+        L"\r\n\r\nThe old file is kept as <name>.bak (for example "
+        L"lao_karaoke.custom.yaml.bak) in this folder:\r\n\r\n" +
+            user.wstring() +
+            L"\r\n\r\nCopy it back over <name> by hand, then open Settings "
+            L"again.");
+  CHECK(!Has(rf, restored) && !Has(rf, L"busy"));
+  // The deployer stayed busy: the files are back, not yet deployed.
+  const std::wstring busy =
+      SaveFailureMessage(SettingsSave::kDeployBusyRestored, user);
+  CHECK(busy == restored +
+                    L"\r\n\r\nThe files are back as they were, but the "
+                    L"deployer is busy, so they are not applied yet. Wait a "
+                    L"moment.\r\n\r\n\u0ea5\u0ead\u0e87\u0ec3\u0edd\u0ec8"
+                    L"\u0ead\u0eb5\u0e81\u0e84\u0eb1\u0ec9\u0e87 / try again");
+  CHECK(!Has(busy, L".bak") && !Has(busy, user.wstring()));
+  CHECK(busy != rf);
   CHECK(!SaveFailureMessage(SettingsSave::kChangedOnDisk, user).empty());
   CHECK(!SaveFailureMessage(SettingsSave::kNotSaved, user).empty());
   CHECK(!Has(SaveFailureMessage(SettingsSave::kDeployFailedRestored, user),
@@ -1502,6 +1621,18 @@ static void test_window_phrase_checks() {
   // A dictionary that did not load gives no R4 warning.
   c = CheckPhrase(word, L"sabaidi", *f, std::nullopt, {nullptr, nullptr});
   CHECK(c.ok && !c.normal_spelling);
+}
+
+// F1: spaces around the Short word are dropped before it is checked.
+static void test_window_trim_short_word() {
+  CHECK(TrimShortWord(L"  khj ") == L"khj");
+  CHECK(TrimShortWord(L"khj") == L"khj");
+  CHECK(TrimShortWord(L"   ").empty());
+  CHECK(TrimShortWord(L"").empty());
+  CHECK(TrimShortWord(L" k h ") == L"k h");  // inner spaces stay (invalid)
+  CHECK(TrimShortWord(L"\tkhj") == L"\tkhj");  // only U+0020 is trimmed
+  CHECK(ValidateShortWord(TrimShortWord(L" khj  ")) == InputError::kNone);
+  CHECK(ValidateShortWord(TrimShortWord(L" k h ")) != InputError::kNone);
 }
 
 static void test_window_auto_fill() {
@@ -1598,9 +1729,11 @@ int wmain(int argc, wchar_t** argv) {
   test_window_title_and_labels();
   test_window_load_states();
   test_window_build_changes();
+  test_window_unsaved_changes();
   test_window_save();
   test_window_messages();
   test_window_phrase_checks();
+  test_window_trim_short_word();
   test_window_auto_fill();
   {
     std::error_code ec;

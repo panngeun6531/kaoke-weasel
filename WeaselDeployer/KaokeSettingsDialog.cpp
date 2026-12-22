@@ -91,8 +91,11 @@ LRESULT KaokeSettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
 }
 
 LRESULT KaokeSettingsDialog::OnClose(UINT, WPARAM, LPARAM, BOOL&) {
-  if (!saving_)
-    EndDialog(IDCANCEL);
+  // M6: unsaved changes ask first; No keeps the window.
+  if (!saving_) {
+    if (ConfirmDiscard())
+      EndDialog(IDCANCEL);
+  }
   return 0;
 }
 
@@ -143,9 +146,21 @@ LRESULT KaokeSettingsDialog::OnSetCursor(UINT, WPARAM, LPARAM, BOOL& handled) {
 }
 
 LRESULT KaokeSettingsDialog::OnCancel(WORD, WORD, HWND, BOOL&) {
-  if (!saving_)
-    EndDialog(IDCANCEL);
+  // M6: unsaved changes ask first; No keeps the window.
+  if (!saving_) {
+    if (ConfirmDiscard())
+      EndDialog(IDCANCEL);
+  }
   return 0;
+}
+
+bool KaokeSettingsDialog::ConfirmDiscard() {
+  if (saving_)
+    return false;
+  if (!ks::HasUnsavedChanges(state_, SelectedMode(), phrases_))
+    return true;
+  return ::MessageBoxW(m_hWnd, ks::kDiscardChanges, ks::kMessageTitle,
+                       MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
 }
 
 // ---- save (R1, R6) ----

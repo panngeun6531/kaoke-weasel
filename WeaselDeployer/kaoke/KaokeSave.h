@@ -22,7 +22,9 @@ enum class SaveOutcome {
   kWriteFailed,           // a write failed; earlier writes undone, no deploy
   kDeployFailedRestored,  // deploy failed; old files back, second deploy ok
   kRestoreFailed,         // a file could not be put back (after a failed
-                          // write or deploy), or the second deploy failed
+                          // write or deploy); its old bytes are in ".bak"
+  kDeployBusyRestored,    // deploy failed twice (usually another deployer is
+                          // busy); old files back on disk, not yet deployed
 };
 
 // For each change whose bytes differ from the file on disk: copy the file to
@@ -33,7 +35,8 @@ enum class SaveOutcome {
 // - deploy() returns false: every file is put back (a file that was absent
 //   is deleted) and, only if that worked, deploy() is called once more:
 //   kDeployFailedRestored if it succeeds; kRestoreFailed if a file cannot be
-//   put back (no second deploy then) or the second deploy fails.
+//   put back (no second deploy then); kDeployBusyRestored if the files are
+//   back but the second deploy fails too.
 // When nothing differs, deploy() is not called and the result is kSaved.
 // ".bak" files are kept. Never throws; an exception from deploy() counts as
 // a failed deploy.

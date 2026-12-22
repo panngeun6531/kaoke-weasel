@@ -56,6 +56,7 @@ class KaokePhraseDialog : public CDialogImpl<KaokePhraseDialog> {
   // Enables OK and shows the warnings for the current fields.
   void UpdateChecks();
   std::wstring FullWord() const;
+  // The Short word box's text without leading/trailing spaces (F1).
   std::wstring ShortWord() const;
 
   const kaoke::settings::PhraseFile& phrases_;
